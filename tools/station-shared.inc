@@ -80,13 +80,37 @@ static void build_custom_palette(const struct theme_config *config, unsigned int
 /* Shared theme_palette: end */
 
 /* Shared theme_settings: begin */
+static int modal_list_event(int action, struct gui_synclist *list);
+
+static const char *text_list_row(int row, void *data, char *buffer, size_t size)
+{
+    (void)buffer;
+    (void)size;
+    return ((const char *const *)data)[row];
+}
+
+static int show_text_list(char *title, const char *const *items, int count, int selection)
+{
+    struct simplelist_info info;
+    rb->simplelist_info_init(&info, title, count, (void *)items);
+    info.selection = selection;
+    info.get_name = text_list_row;
+    info.action_callback = modal_list_event;
+    info.hide_theme = true;
+    if (rb->simplelist_show_list(&info))
+    {
+        usb = true;
+        flush_radio(NULL);
+    }
+    return usb ? -1 : info.selection;
+}
+
 #ifdef HAVE_LCD_COLOR
 #define THEME_PATH RADIO_DIR "/theme"
 
 static struct theme_config tuner_theme;
 static unsigned int custom_palette[THEME_ROLE_COUNT];
 static const unsigned int *palette = theme_palettes[THEME_CLASSIC];
-static int modal_list_event(int action, struct gui_synclist *list);
 
 static unsigned int theme_color(enum theme_role role)
 {
@@ -125,7 +149,7 @@ static void load_theme(void)
     apply_theme(&config);
 }
 
-static void save_theme(const struct theme_config *config)
+static bool save_theme(const struct theme_config *config)
 {
     uint8_t record[] = {'R', 'B', 'T', '1', config->id,
                         config->accent[0], config->accent[1], config->accent[2],
@@ -139,35 +163,13 @@ static void save_theme(const struct theme_config *config)
             ok = false;
     }
     if (ok && rb->rename(THEME_PATH ".tmp", THEME_PATH) == 0)
+    {
         apply_theme(config);
-    else
-    {
-        rb->remove(THEME_PATH ".tmp");
-        notice("Could not save tuner theme");
+        return true;
     }
-}
-
-static const char *theme_row(int row, void *data, char *buffer, size_t size)
-{
-    (void)buffer;
-    (void)size;
-    return ((const char *const *)data)[row];
-}
-
-static int show_text_list(char *title, const char *const *items, int count, int selection)
-{
-    struct simplelist_info info;
-    rb->simplelist_info_init(&info, title, count, (void *)items);
-    info.selection = selection;
-    info.get_name = theme_row;
-    info.action_callback = modal_list_event;
-    info.hide_theme = true;
-    if (rb->simplelist_show_list(&info))
-    {
-        usb = true;
-        flush_radio(NULL);
-    }
-    return usb ? -1 : info.selection;
+    rb->remove(THEME_PATH ".tmp");
+    notice("Could not save tuner theme");
+    return false;
 }
 
 static void pick_theme_color(char *title, uint8_t *rgb)
@@ -948,6 +950,12 @@ static void finish_playlist_scan(int band, bool install)
 
 static bool scan_playlist(const struct station *station, int band)
 {
+    if (station->playlist[0] == '?')
+    {
+        notice("Choose a local playlist in Manage Stations");
+        return false;
+    }
+
     char source_buffer[sizeof(RADIO_DIR) + 32], line[MAX_PATH + 1];
     const char *source = playlist_source(station, band, source_buffer, sizeof(source_buffer));
     rb->memset(&playlist_scan, 0, sizeof(playlist_scan));
@@ -1157,6 +1165,8 @@ static void suggest_name(char *name)
         const char *source = draft.playlist;
         if (source[0] == '@')
             rb->strlcpy(name, "My Playlist FM", STATION_NAME_SIZE);
+        else if (source[0] == '?')
+            rb->strlcpy(name, "Playlist FM", STATION_NAME_SIZE);
         else
         {
             const char *slash = rb->strrchr(source, '/');
@@ -1674,3 +1684,473 @@ static void edit_year_keyboard(int item)
     *bound = value;
 }
 /* Shared year_editor: end */
+
+/* Shared file_browser: begin */
+static bool browse_file(char *selection, size_t size, int filter, char *heading,
+                        enum themable_icons icon,
+                        bool (*show_item)(char *, int, struct tree_context *), const char *root)
+{
+    struct browse_context browse = {
+        .dirfilter = filter,
+        .flags = BROWSE_SELECTONLY | BROWSE_NO_CONTEXT_MENU | BROWSE_DIRFILTER,
+        .callback_show_item = show_item,
+        .title = heading,
+        .icon = icon,
+        .root = root,
+        .buf = selection,
+        .bufsize = size,
+    };
+    rb->rockbox_browse(&browse);
+    return browse.flags & BROWSE_SELECTED;
+}
+/* Shared file_browser: end */
+
+/* Shared station_id: begin */
+#define MAX_JINGLE_MS 15000ul
+
+static bool supported_jingle(const char *filename)
+{
+    if (!catalog_filename(filename, rb->strlen(filename) + 1) ||
+        (rb->filetype_get_attr(filename) & FILE_ATTR_MASK) != FILE_ATTR_AUDIO)
+        return false;
+    int fd = rb->open(filename, O_RDONLY);
+    if (fd < 0)
+        return false;
+    bool ok = rb->get_metadata(&probe, fd, filename);
+    rb->close(fd);
+    return ok && probe.length && probe.length <= MAX_JINGLE_MS;
+}
+
+static bool play_after_id(void)
+{
+    if (!station_id_playing)
+        return false;
+    start_at(jingle_index, after_jingle_ms);
+    return true;
+}
+
+static bool poll_station_id(int status)
+{
+    if (!station_id_playing)
+        return false;
+    if (status & AUDIO_STATUS_PAUSE)
+        return true;
+    if (status & AUDIO_STATUS_PLAY)
+    {
+        int physical = rb->playlist_get_display_index() - 1;
+        if (physical > jingle_index)
+        {
+            if (after_jingle_ms)
+                return play_after_id();
+            station_id_playing = false;
+            play_deadline = *rb->current_tick + 8 * HZ;
+            return false;
+        }
+        if (physical == jingle_index && rb->audio_current_track())
+            return true;
+    }
+    if (TIME_BEFORE(*rb->current_tick, play_deadline))
+        return true;
+    return play_after_id();
+}
+
+static bool write_queue_path(int fd, const char *filename)
+{
+    size_t size = rb->strlen(filename);
+    return rb->write(fd, filename, size) == (ssize_t)size && rb->write(fd, "\n", 1) == 1;
+}
+/* Shared station_id: end */
+
+/* Shared station_id_editor: begin */
+static const char *jingle_label(void)
+{
+    const char *slash = rb->strrchr(draft.jingle, '/');
+    return slash ? slash + 1 : "Off";
+}
+
+static bool show_jingle(char *unused, int attr, struct tree_context *tree)
+{
+    (void)unused;
+    (void)tree;
+    return (attr & ATTR_DIRECTORY) || (attr & FILE_ATTR_MASK) == FILE_ATTR_AUDIO;
+}
+
+static void edit_jingle(void)
+{
+    const char *const options[] = {"Choose audio file…", "Remove jingle"};
+    int row = show_text_list("Station ID", options, ARRAYLEN(options), 0);
+    if (row == 1)
+        draft.jingle[0] = '\0';
+    else if (row == 0)
+    {
+        char filename[MAX_PATH];
+        if (!browse_file(filename, sizeof(filename), SHOW_MUSIC, "Choose jingle", Icon_Audio, show_jingle, "/"))
+            return;
+        if (supported_jingle(filename))
+            rb->strlcpy(draft.jingle, filename, sizeof(draft.jingle));
+        else
+            notice("Choose a supported audio file up to 15 seconds");
+    }
+}
+/* Shared station_id_editor: end */
+
+/* Shared pack_format: begin */
+static bool write_pack_text(int fd, const char *text)
+{
+    size_t size = rb->strlen(text);
+    uint8_t bytes[] = {size, size >> 8};
+    return rb->write(fd, bytes, 2) == 2 && rb->write(fd, text, size) == (ssize_t)size;
+}
+
+static bool read_pack_text(int fd, char *text, size_t room)
+{
+    uint8_t bytes[2];
+    if (rb->read(fd, bytes, 2) != 2)
+        return false;
+    size_t size = bytes[0] | (bytes[1] << 8);
+    if (size >= room || rb->read(fd, text, size) != (ssize_t)size || rb->memchr(text, '\0', size))
+        return false;
+    text[size] = '\0';
+    return true;
+}
+
+static bool write_pack_station(int fd, const struct station *station)
+{
+    uint8_t record[] = {station->from, station->from >> 8, station->to, station->to >> 8,
+                        station->visible, station->playlist[0] != '\0'};
+    return rb->write(fd, record, sizeof(record)) == sizeof(record) &&
+           write_pack_text(fd, station->name) && write_pack_text(fd, station->genre) &&
+           write_pack_text(fd, station->composer);
+}
+
+static bool read_pack_station(int fd, struct station *station)
+{
+    uint8_t record[6];
+    rb->memset(station, 0, sizeof(*station));
+    if (rb->read(fd, record, sizeof(record)) != sizeof(record) || record[4] > 1 || record[5] > 1 ||
+        !read_pack_text(fd, station->name, sizeof(station->name)) || !station->name[0] ||
+        !read_pack_text(fd, station->genre, sizeof(station->genre)) ||
+        !read_pack_text(fd, station->composer, sizeof(station->composer)))
+        return false;
+    station->from = record[0] | (record[1] << 8);
+    station->to = record[2] | (record[3] << 8);
+    station->visible = record[4];
+    if (record[5])
+    {
+        station->from = station->to = 0;
+        station->genre[0] = station->composer[0] = '\0';
+        station->playlist[0] = '?';
+    }
+    return valid_years(station);
+}
+
+static bool pack_at_end(int fd)
+{
+    char extra;
+    return rb->read(fd, &extra, 1) == 0;
+}
+/* Shared pack_format: end */
+
+/* Shared packs: begin */
+#define PACK_DIR "/Radio Packs"
+#define PACK_TEMP RADIO_DIR "/export.tmp"
+#define PACK_EXTENSION ".rrpack"
+enum pack_kind { PACK_STATIONS = 'S', PACK_THEME = 'T' };
+
+static bool pack_path(const char *name)
+{
+    const char *suffix = rb->strrchr(name, '.');
+    return suffix && !rb->strcasecmp(suffix, PACK_EXTENSION);
+}
+
+static bool show_pack(char *name, int attr, struct tree_context *tree)
+{
+    (void)tree;
+    return (attr & ATTR_DIRECTORY) || pack_path(name);
+}
+
+static void export_pack(enum pack_kind kind)
+{
+    int count = 0;
+    if (kind == PACK_STATIONS)
+    {
+        for (int band = FIRST_CUSTOM; band < BAND_COUNT; ++band)
+            count += stations[band].name[0] != '\0';
+        if (!count)
+        {
+            notice("Create a custom station before exporting");
+            return;
+        }
+    }
+    rb->mkdir(PACK_DIR);
+    char filename[64];
+    int number = 1;
+    for (; number <= 99; ++number)
+    {
+        rb->snprintf(filename, sizeof(filename), PACK_DIR "/%s-%02d" PACK_EXTENSION,
+                     kind == PACK_STATIONS ? "Stations" : "Theme", number);
+        if (!rb->file_exists(filename))
+            break;
+    }
+    if (number > 99)
+    {
+        notice("Radio Packs folder is full");
+        return;
+    }
+    int fd = rb->open(PACK_TEMP, O_CREAT | O_TRUNC | O_WRONLY, 0666);
+    if (fd < 0)
+    {
+        notice("Could not create pack");
+        return;
+    }
+    uint8_t header[] = {'R', 'R', 'P', '1', kind, count};
+    bool ok = rb->write(fd, header, sizeof(header)) == sizeof(header);
+    if (kind == PACK_STATIONS)
+    {
+        for (int band = FIRST_CUSTOM; band < BAND_COUNT && ok; ++band)
+            if (stations[band].name[0])
+                ok = write_pack_station(fd, &stations[band]);
+    }
+#ifdef HAVE_LCD_COLOR
+    else
+    {
+        const uint8_t payload[] = {tuner_theme.id,
+            tuner_theme.accent[0], tuner_theme.accent[1], tuner_theme.accent[2],
+            tuner_theme.tint[0], tuner_theme.tint[1], tuner_theme.tint[2]};
+        ok = ok && rb->write(fd, payload, sizeof(payload)) == sizeof(payload);
+    }
+#endif
+    if (rb->close(fd) < 0)
+        ok = false;
+    if (ok && rb->rename(PACK_TEMP, filename) == 0)
+        rb->splashf(2 * HZ, "Saved %s", filename);
+    else
+    {
+        rb->remove(PACK_TEMP);
+        notice("Could not save pack to Radio Packs");
+    }
+}
+
+static void import_stations(int fd, unsigned int count)
+{
+    uint16_t mask = 0;
+    unsigned int free_slots = 0;
+    for (int band = FIRST_CUSTOM; band < BAND_COUNT && free_slots < count; ++band)
+        if (!stations[band].name[0])
+        {
+            mask |= 1u << band;
+            ++free_slots;
+        }
+    if (!count || count > CUSTOM_STATIONS || count > capacity * sizeof(*candidates) / sizeof(struct station))
+    {
+        rb->close(fd);
+        notice("Invalid pack or too large for this player");
+        return;
+    }
+    if (free_slots < count)
+    {
+        rb->close(fd);
+        notice("Not enough free custom station slots");
+        return;
+    }
+    /* The candidate buffer is idle while the import menu is open. */
+    struct station *entries = (struct station *)candidates;
+    bool ok = true;
+    for (unsigned int i = 0; i < count && ok; ++i)
+        ok = read_pack_station(fd, &entries[i]);
+    ok = ok && pack_at_end(fd);
+    rb->close(fd);
+    if (!ok)
+    {
+        notice("Invalid or incomplete station pack");
+        return;
+    }
+    char confirm[32];
+    rb->snprintf(confirm, sizeof(confirm), "Import %u %s", count, count == 1 ? "station" : "stations");
+    const char *const options[] = {"Cancel", confirm};
+    if (show_text_list("Station pack", options, ARRAYLEN(options), 0) != 1)
+        return;
+    if (!save_station_set(mask, entries))
+    {
+        notice("Could not save imported stations");
+        return;
+    }
+    const struct station *entry = entries;
+    for (int band = FIRST_CUSTOM; band < BAND_COUNT; ++band)
+        if (mask & (1u << band))
+            stations[band] = *entry++;
+    stale_bands |= mask;
+    notice("Stations imported");
+}
+
+#ifdef HAVE_LCD_COLOR
+static void import_theme(int fd, unsigned int count)
+{
+    uint8_t payload[7];
+    bool ok = count == 0 && rb->read(fd, payload, sizeof(payload)) == sizeof(payload) &&
+              payload[0] < THEME_COUNT && pack_at_end(fd);
+    rb->close(fd);
+    if (!ok)
+    {
+        notice("Invalid or incomplete theme pack");
+        return;
+    }
+    const char *const options[] = {"Cancel", theme_names[payload[0]]};
+    if (show_text_list("Apply theme pack?", options, ARRAYLEN(options), 0) == 1)
+    {
+        struct theme_config config = {payload[0], {payload[1], payload[2], payload[3]},
+                                      {payload[4], payload[5], payload[6]}};
+        if (save_theme(&config))
+            notice("Theme imported");
+    }
+}
+#endif
+
+static void import_pack(enum pack_kind kind)
+{
+    char filename[MAX_PATH];
+    if (!browse_file(filename, sizeof(filename), SHOW_ALL, "Choose pack", Icon_Plugin, show_pack, "/"))
+        return;
+    int fd = pack_path(filename) ? rb->open(filename, O_RDONLY) : -1;
+    uint8_t header[6];
+    if (fd < 0 || rb->read(fd, header, sizeof(header)) != sizeof(header) ||
+        rb->memcmp(header, "RRP1", 4) || header[4] != kind)
+    {
+        if (fd >= 0)
+            rb->close(fd);
+        notice("File is not the selected type of Radio pack");
+        return;
+    }
+    if (kind == PACK_STATIONS)
+        import_stations(fd, header[5]);
+#ifdef HAVE_LCD_COLOR
+    else
+        import_theme(fd, header[5]);
+#endif
+}
+
+static void open_packs(void)
+{
+    static const char *const options[] = {
+        "Export station pack", "Import station pack",
+#ifdef HAVE_LCD_COLOR
+        "Export theme pack", "Import theme pack",
+#endif
+    };
+    switch (show_text_list("Packs", options, ARRAYLEN(options), 0))
+    {
+    case 0: export_pack(PACK_STATIONS); break;
+    case 1: import_pack(PACK_STATIONS); break;
+#ifdef HAVE_LCD_COLOR
+    case 2: export_pack(PACK_THEME); break;
+    case 3: import_pack(PACK_THEME); break;
+#endif
+    }
+}
+/* Shared packs: end */
+
+/* Shared station_settings: begin */
+static bool linked_playlist(const char *source)
+{
+    return source[0] == '/' || !rb->strcmp(source, "@") || !rb->strcmp(source, "?");
+}
+
+static void load_stations(void)
+{
+    char magic[4];
+    int fd = rb->open(STATIONS_PATH, O_RDONLY);
+    int version = 0;
+    if (fd >= 0 && rb->read(fd, magic, sizeof(magic)) == sizeof(magic) &&
+        !rb->memcmp(magic, "RBS", 3) && magic[3] >= '1' && magic[3] <= '3')
+        version = magic[3] - '0';
+
+    for (int band = 0; band < BAND_COUNT; ++band)
+    {
+        struct station *station = &stations[band];
+        default_station(band, station);
+        if (!version)
+            continue;
+        uint8_t data[5];
+        rb->memset(&draft, 0, sizeof(draft));
+        if (rb->read(fd, data, sizeof(data)) != sizeof(data) ||
+            rb->read(fd, draft.name, sizeof(draft.name)) != sizeof(draft.name) ||
+            rb->read(fd, draft.genre, sizeof(draft.genre)) != sizeof(draft.genre) ||
+            rb->read(fd, draft.composer, sizeof(draft.composer)) != sizeof(draft.composer) ||
+            (version >= 2 && rb->read(fd, draft.playlist, sizeof(draft.playlist)) != sizeof(draft.playlist)) ||
+            (version >= 3 && rb->read(fd, draft.jingle, sizeof(draft.jingle)) != sizeof(draft.jingle)))
+        {
+            version = 0;
+            continue;
+        }
+        draft.from = data[0] | (data[1] << 8);
+        draft.to = data[2] | (data[3] << 8);
+        draft.visible = data[4] != 0;
+        if (!rb->memchr(draft.name, '\0', sizeof(draft.name)) ||
+            !rb->memchr(draft.genre, '\0', sizeof(draft.genre)) ||
+            !rb->memchr(draft.composer, '\0', sizeof(draft.composer)) ||
+            !rb->memchr(draft.playlist, '\0', sizeof(draft.playlist)) ||
+            !rb->memchr(draft.jingle, '\0', sizeof(draft.jingle)) ||
+            (draft.playlist[0] && (band < FIRST_CUSTOM || !draft.name[0] ||
+                                  !linked_playlist(draft.playlist))) ||
+            (draft.jingle[0] && (draft.jingle[0] != '/' || !draft.name[0])) ||
+            !valid_years(&draft) || (!draft.name[0] && band < FIRST_CUSTOM))
+            continue;
+        if (draft.name[0] && (band >= FIRST_CUSTOM || !same_filters(station, &draft)))
+            stale_bands |= 1u << band;
+        *station = draft;
+    }
+    if (fd >= 0)
+        rb->close(fd);
+}
+
+static const struct station *replacement_at(int band, uint16_t mask,
+                                            const struct station **replacements)
+{
+    if (mask & (1u << band))
+        return (*replacements)++;
+    return &stations[band];
+}
+
+/* A set of replacements is written in band order, in one atomic save. */
+static bool save_station_set(uint16_t mask, const struct station *replacements)
+{
+    int fd = rb->open(STATIONS_PATH ".tmp", O_CREAT | O_TRUNC | O_WRONLY, 0666);
+    if (fd < 0)
+        return false;
+    unsigned int version = 1;
+    const struct station *next = replacements;
+    for (int band = 0; band < BAND_COUNT; ++band)
+    {
+        const struct station *entry = replacement_at(band, mask, &next);
+        if (entry->jingle[0])
+            version = 3;
+        else if (entry->playlist[0] && version == 1)
+            version = 2;
+    }
+    char magic[] = {'R', 'B', 'S', '0' + version};
+    bool ok = rb->write(fd, magic, sizeof(magic)) == sizeof(magic);
+    next = replacements;
+    for (int band = 0; ok && band < BAND_COUNT; ++band)
+    {
+        const struct station *entry = replacement_at(band, mask, &next);
+        uint8_t data[] = {entry->from, entry->from >> 8, entry->to, entry->to >> 8, entry->visible};
+        ok = rb->write(fd, data, sizeof(data)) == sizeof(data) &&
+             rb->write(fd, entry->name, sizeof(entry->name)) == sizeof(entry->name) &&
+             rb->write(fd, entry->genre, sizeof(entry->genre)) == sizeof(entry->genre) &&
+             rb->write(fd, entry->composer, sizeof(entry->composer)) == sizeof(entry->composer) &&
+             (version < 2 || rb->write(fd, entry->playlist, sizeof(entry->playlist)) == sizeof(entry->playlist)) &&
+             (version < 3 || rb->write(fd, entry->jingle, sizeof(entry->jingle)) == sizeof(entry->jingle));
+    }
+    if (rb->close(fd) < 0)
+        ok = false;
+    if (ok && rb->rename(STATIONS_PATH ".tmp", STATIONS_PATH) == 0)
+        return true;
+    rb->remove(STATIONS_PATH ".tmp");
+    return false;
+}
+
+static bool save_stations(int changed, const struct station *replacement)
+{
+    return save_station_set(1u << changed, replacement);
+}
+/* Shared station_settings: end */

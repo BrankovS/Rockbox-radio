@@ -1,4 +1,4 @@
-# v1.5.0 verification
+# v1.6.0 verification
 
 | Edition | Native build | Runtime verification |
 | --- | --- | --- |
@@ -7,12 +7,12 @@
 
 Both patches were checked against Rockbox `v4.0-final` at `e094c599fa60236527f9e272e0b8309d7696e399`. They apply in either order and yield the exact shipped C files. The Lite release contains source. The Sansa compile check verifies a different display and control target, with physical testing of both editions still pending.
 
-## Themes and interface checks
+## Packs and station IDs
 
-- Selected all five presets in each color simulator and checked the displayed background colors. Used the Rockbox RGB picker to change both the accent and background tint. Confirmed that Cancel discarded an edit and custom colors survived switching presets and restarting.
-- Switched both editions between retro and standard interfaces, relaunched, and confirmed the selected view loaded. Tuned a station and verified decoded audio. Switching back left the active queue intact.
-- Tested pause and resume, Now Playing details, and Composer station creation in the iPod edition’s standard interface.
-- Tested preset and custom palette contrast on RGB888 and RGB565. The separate Sansa Clip+ build keeps the interface menu and compiles without the RGB picker.
+- Exported paired metadata and playlist stations and a custom theme in each color simulator. Verified that the station pack kept visibility and filters and omitted playlist and jingle paths.
+- Imported between the two editions in both directions. Checked confirmation and cancellation, rejected a truncated pack, preserved an existing station, and verified the custom theme and portable playlist placeholder after import.
+- Used decoded audio to confirm a jingle played before music in both editions. Verified the transition after a natural finish and after pressing Next. Removing the source file still allowed the station to play music.
+- Tested Surprise Start’s nonzero seek after a jingle, a refill without a second jingle, and the saved global Off setting in both simulators. The separate Sansa Clip+ ARM build includes station packs and jingles.
 
 The compiled plugin code produced no C diagnostics. The native Rockbox linker emitted its existing read/write/execute load-segment warning for both ARM targets.
 
@@ -24,6 +24,8 @@ Run `python3 tests/test-live-dial.py` to test exact track boundaries, repeat tun
 
 Run `python3 tests/test-themes.py` to check the actual palette code and rendered color contrast under the two display encodings.
 
-Run `python3 tools/package-release.py v1.5.0 <output-directory>` to verify the build manifest, patch payloads, and binary header, and create the two packages.
+Run `python3 tests/test-packs.py` to exercise portable station records, UTF-8 names, maximum field lengths, local-path omission, and rejection of truncated data and embedded NULs.
 
-[v1.4.0 verification](https://github.com/BrankovS/Rockbox-radio/blob/v1.4.0/docs/verification.md)
+Run `python3 tools/package-release.py v1.6.0 <output-directory>` to verify the build manifest, patch payloads, and binary header, and create the two packages.
+
+[v1.5.0 verification](https://github.com/BrankovS/Rockbox-radio/blob/v1.5.0/docs/verification.md)

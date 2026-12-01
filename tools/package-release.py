@@ -63,7 +63,8 @@ def package(version, output):
         'rockbox-radio-lite.patch': (ROOT / 'radio-lite/rockbox-radio-lite.patch').read_bytes(),
         'tuner.png': (ROOT / 'radio-lite/tuner.png').read_bytes(),
     }
-    for name in ('windows-build.patch', 'composer-stations.md', 'station-playback.md', 'verification.md'):
+    for name in ('windows-build.patch', 'composer-stations.md', 'station-playback.md',
+                 'packs-and-station-ids.md', 'verification.md'):
         files[name] = (ROOT / 'docs' / name).read_bytes()
     archive_path = output / f'rockbox-radio-lite-source-{version[1:]}.zip'
     with zipfile.ZipFile(archive_path, 'w', compression=zipfile.ZIP_DEFLATED) as archive:

@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.6.0
+
+### Rockbox Radio — iPod Video
+
+- Import and export station and theme packs from either interface. Both views show when a station ID is playing.
+
+### Rockbox Radio Lite
+
+- Import and export station packs on supported displays. Color builds can also import and export tuner themes. Station IDs work with the standard list and optional retro tuner.
+
+### Both editions
+
+- **Settings → Packs** shares custom station names, filters, and visibility. Import adds to free slots. Playlist stations can be linked to a local playlist after import.
+- Assign a local jingle up to 15 seconds long through a station’s **Station ID** setting. It plays on tune-in, can be skipped, and is omitted from automatic queue refills.
+- Existing configurations still load. Theme packs preserve both the chosen preset and custom colors.
+
 ## v1.5.0
 
 ### Rockbox Radio — iPod Video

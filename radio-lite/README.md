@@ -21,6 +21,7 @@ Radio Lite can be installed alongside Rockbox Radio. Its stations, settings, and
 - **Save song to station** appears in the main menu when you have a station created with **My own playlist**. Use it while a radio track is playing to add that track. [Playlist Stations and Live Dial guide](../docs/station-playback.md)
 - **Settings** includes Surprise Start, station recall, full-cycle shuffle, artist separation, and **Live Dial** to advance visited stations while you listen elsewhere. Choose **Interface** to switch between the standard list and the retro tuner and remember which to open next time. Use Select or Menu in the tuner to return to the controls.
 - On color players, **Settings → Tuner theme** sets the optional retro tuner’s colors. Choose a preset or use **Custom colors…** to pick an accent and background tint with your player’s RGB controls. Select **Apply custom colors** to save. Standard menus use your Rockbox theme. Monochrome players keep their regular tuner display.
+- Use **Settings → Packs** to share custom stations. Color players can also share tuner themes. To add a local jingle, edit a station and open **Station ID**. Use **Next track** to skip it or turn jingles off under **Settings → Station IDs**. [Packs and station IDs guide](../docs/packs-and-station-ids.md)
 
 Radio Lite plays files already on the player. Update the Rockbox Database after retagging files. Tuning replaces the current playback queue. The loaded batch can keep playing after exit, and future batches are queued while the plugin runs.
 

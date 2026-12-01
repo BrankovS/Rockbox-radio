@@ -34,4 +34,6 @@ On color screens, open **Settings → Tuner theme**. Choose Classic Green, Amber
 
 Use **Settings → Interface** to switch between **Retro tuner** and **Standard list**. The iPod Video edition starts in the retro tuner. Lite starts in the standard list. Radio remembers your choice.
 
-See the [changelog](CHANGELOG.md) for what changed in v1.5.0.
+Use **Settings → Packs** to share custom stations and tuner colors between players. Give any station a short local jingle under **Manage Stations → Station ID**. [Packs and station IDs guide](docs/packs-and-station-ids.md)
+
+See the [changelog](CHANGELOG.md) for what changed in v1.6.0.

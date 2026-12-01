@@ -55,6 +55,10 @@ Press **Select → Settings → Tuner theme** from the tuner. Choose a preset to
 
 Press **Select → Settings → Interface**, choose **Standard list**, then press **Menu** to return to the player. The list has **Stations**, playback controls, **Now playing**, **Manage Stations**, and **Settings**. In its settings, choose **Retro tuner** and go back to restore the original interface. The standard list follows the Rockbox theme. Changing views preserves the current queue and remembers your choice for next time.
 
+### Packs and jingles
+
+Open **Settings → Packs** to share stations or tuner colors. Assign a short local audio file under **Manage Stations → Station ID** and save the station. Press **Next** to skip its jingle or turn them all off with **Settings → Station IDs**. [Packs and station IDs guide](../docs/packs-and-station-ids.md)
+
 ## Build from source
 
 The patch includes the complete C source and registers it in Rockbox's plugin source list and Applications category. The [standalone C source](rockbox_radio.c) is included for browsing.
@@ -91,7 +95,7 @@ To build an SDL simulator on Linux, use a second build directory and configure i
 - Repeat history and pending queues reset when the plugin is closed. While Radio is open, Rockbox's Repeat mode is temporarily set to Off. Radio restores the prior mode on exit.
 - Launching a station replaces Rockbox's current playback queue. Saved playlists and music files stay intact. On exit, Rockbox can keep playing the currently loaded batch of up to 24 tracks. Radio's station scheduler runs only while the plugin is open. A new batch may introduce a short gap.
 - Codec support determines whether seeking to a random time works. Missing metadata may produce a filename and placeholder artist or album, and unknown years are excluded from era stations.
-- The iPod Video build has room for about 32,200 index entries, shared between Database tracks and the playlists indexed during a session. Radio stores its settings, private station playlists, working queues, and temporary indexes under `/.rockbox/rocks/apps/rockbox-radio/`.
+- The iPod Video build has room for about 31,500 index entries, shared between Database tracks and the playlists indexed during a session. Radio stores its settings, private station playlists, working queues, and temporary indexes under `/.rockbox/rocks/apps/rockbox-radio/`.
 
 ## License
 
