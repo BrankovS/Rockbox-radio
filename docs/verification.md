@@ -1,4 +1,4 @@
-# v1.3.0 verification
+# v1.4.0 verification
 
 | Edition | Native build | Runtime verification |
 | --- | --- | --- |
@@ -7,13 +7,15 @@
 
 Both patches were checked against Rockbox `v4.0-final` at `e094c599fa60236527f9e272e0b8309d7696e399`. They apply in either order and yield the exact shipped C files. The Lite release contains source. The Sansa compile check verifies a different display and control target, with physical testing of both editions still pending.
 
-## Simulator and automated checks
+## Simulator checks
 
-- Created and tuned all seven Year, Genre, and Composer filter combinations in each edition. Checked real playlists and decoded audio, inclusive years, multi-label and single-value Composer, the exact-match boundary, empty metadata, and accented case folding.
-- Tested invalid year ranges, unfiltered new stations, unmatched manual labels, sorted individual Composer choices, hiding and renaming, deletion, and station recall after restart. Verified that v1.2 station and settings files carried forward, including a legacy whole-field Composer filter.
-- Retagged an existing MP3, ran Rockbox’s **Update Now**, waited for the Database commit, and verified that reopening either edition used the new Composer label. The native MP3 and FLAC multi-value samples exposed only their first value to the Database.
-- Indexed 12,012 paths and verified two distinct 24-track batches of eligible tracks in each edition. This measures simulator correctness at that library size. Slow-disk performance and the limit of about 33,600 indexed tracks on the iPod Video build still need physical testing.
-- Exercised playback, pause and resume, skip and refill, Surprise Start with a random seek, restart while playing or paused, and leaving playback active after exit. Checked the iPod Video presets and artist separation with the earlier regression fixture.
+- Previewed a Composer draft with five matching titles. Verified that preview opened before saving, left the draft intact, and created no playback queue.
+- Browsed to an M3U8 with a UTF-8 BOM, CRLF line endings, relative and absolute paths, a duplicate, and a missing track. Both editions previewed and played the two available tracks without a Database. Created a private playlist station, saved a playing track, checked duplicate protection, and tuned the resulting one-track station. The original source playlists were unchanged.
+- Tuned away from a Live Dial station playing one tone, waited past the track boundary, and tuned back. The tuner showed an elapsed position in the next track and the decoded PCM contained that track’s distinct frequency. Repeated separately for iPod Video and Lite.
+- Enabled and disabled Live Dial from Settings in both editions. The older settings file was preserved byte for byte with Live Dial off.
+- Indexed a 3,000-entry playlist and a 12,012-track Database in the same session in each edition. Both station types refilled to a second 24-track batch without repeats.
+- Retested all seven Year, Genre, and Composer filter combinations, invalid ranges, edit and visibility controls, station recall, a legacy whole-field Composer station, and the settings upgrade. Separate playback runs verified Surprise Start seek, skip and refill, restart while playing or paused, and continued playback after exit.
+- The simulator uses test audio and a host filesystem. Physical-device operation and tuning speed on older disks are still unverified.
 
 The compiled plugin code produced no C diagnostics. The native Rockbox linker emitted its existing read/write/execute load-segment warning for both ARM targets.
 
@@ -21,4 +23,8 @@ The compiled plugin code produced no C diagnostics. The native Rockbox linker em
 
 Run `python3 tests/test-stations.py` with GCC on PATH. It compiles the embedded station code from each shipped C file and exercises all filter combinations, Unicode folding, malformed or missing tags, label deduplication, and a picker stress case. Python 3.13 supplies Unicode 15.1, the reference for the exhaustive case-folding check. Other Unicode versions run the fixed case-folding fixtures. `python3 tools/sync-station-code.py --check` checks that the common code is present identically in both standalone files. Build or run either edition without the development scripts.
 
-Run `python3 tools/package-release.py v1.3.0 <output-directory>` to verify the build manifest, patch payloads, and binary header, and create the two release assets.
+Run `python3 tests/test-live-dial.py` to test exact track boundaries, repeat tuning, a batch refill, missing duration, clock rollover, and turning Live Dial off.
+
+Run `python3 tools/package-release.py v1.4.0 <output-directory>` to verify the build manifest, patch payloads, and binary header, and create the two release assets.
+
+[v1.3.0 verification](https://github.com/BrankovS/Rockbox-radio/blob/v1.3.0/docs/verification.md)

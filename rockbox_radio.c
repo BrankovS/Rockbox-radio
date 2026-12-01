@@ -27,12 +27,12 @@ enum radio_screen {
     RADIO, STATIONS, ERAS, SETTINGS, MANAGE, EDIT, NAME_OPTIONS,
     EDIT_YEAR, CONFIRM_DELETE
 };
-enum menu_item { ERA_GROUP = BAND_COUNT, OPEN_SETTINGS, MANAGE_STATIONS, EXIT_RADIO, ADD_STATION };
-enum edit_item { EDIT_NAME, FROM_YEAR, TO_YEAR, GENRE, COMPOSER, VISIBLE, SAVE_STATION, RESET_DELETE };
+enum menu_item { ERA_GROUP = BAND_COUNT, OPEN_SETTINGS, MANAGE_STATIONS, EXIT_RADIO, ADD_STATION, SAVE_TO_STATION };
+enum edit_item { EDIT_NAME, FROM_YEAR, TO_YEAR, GENRE, COMPOSER, VISIBLE, PREVIEW_STATION, SAVE_STATION, RESET_DELETE, STATION_SOURCE };
 enum name_option { USE_SUGGESTION, OWN_NAME };
 enum setting {
     SURPRISE, DELAY_MIN, DELAY_MAX, RANDOM_POSITION, REMEMBER, FULL_CYCLE,
-    DIFFERENT_ARTIST, SAVED_BAND, SAVED_ERA, SETTING_COUNT
+    DIFFERENT_ARTIST, SAVED_BAND, SAVED_ERA, LIVE_DIAL, SETTING_COUNT
 };
 
 static const char *const era_label[] = {"1970s", "1980s", "1990s", "2000s", "2010s"};
@@ -41,10 +41,11 @@ static const char *const edit_label[] = {
 };
 static const char *const setting_label[] = {
     "Surprise Start", "Minimum delay", "Maximum delay", "Random position",
-    "Remember last station", "Repeat after full cycle", "Separate same artist"
+    "Remember last station", "Repeat after full cycle", "Separate same artist",
+    [LIVE_DIAL] = "Live Dial"
 };
 static const char *const queue_files[] = {"queue-a.m3u8", "queue-b.m3u8"};
-static const uint8_t defaults[] = {1, 0, 8, 0, 1, 1, 1, RANDOM_FM, ERA_90};
+static const uint8_t defaults[] = {1, 0, 8, 0, 1, 1, 1, RANDOM_FM, ERA_90, 0};
 static uint8_t settings[SETTING_COUNT];
 
 struct station {
@@ -53,6 +54,7 @@ struct station {
     char name[STATION_NAME_SIZE];
     char genre[TAGCACHE_BUFSZ];
     char composer[TAGCACHE_BUFSZ];
+    char playlist[MAX_PATH];
 };
 
 struct library_track {
@@ -68,6 +70,9 @@ struct station_queue {
     int next;
     int last;
     int failed_batches;
+    bool off_air;
+    uint32_t live_tick;
+    unsigned long live_elapsed, live_duration;
 };
 
 static struct station_queue queues[BAND_COUNT];
@@ -137,7 +142,8 @@ static void default_station(int band, struct station *station)
 static bool same_filters(const struct station *a, const struct station *b)
 {
     return a->from == b->from && a->to == b->to &&
-           !rb->strcasecmp(a->genre, b->genre) && !rb->strcasecmp(a->composer, b->composer);
+           !rb->strcasecmp(a->genre, b->genre) && !rb->strcasecmp(a->composer, b->composer) &&
+           !rb->strcmp(a->playlist, b->playlist);
 }
 
 static bool valid_years(const struct station *station)
@@ -167,7 +173,9 @@ static void load_stations(void)
     char magic[4];
     int fd = rb->open(STATIONS_PATH, O_RDONLY);
     bool ok = fd >= 0 && rb->read(fd, magic, sizeof(magic)) == sizeof(magic) &&
-              !rb->memcmp(magic, "RBS1", sizeof(magic));
+              (!rb->memcmp(magic, "RBS1", sizeof(magic)) ||
+               !rb->memcmp(magic, "RBS2", sizeof(magic)));
+    bool with_playlists = ok && magic[3] == '2';
 
     for (int band = 0; band < BAND_COUNT; ++band)
     {
@@ -177,10 +185,12 @@ static void load_stations(void)
             continue;
 
         uint8_t data[5];
+        draft.playlist[0] = '\0';
         ok = rb->read(fd, data, sizeof(data)) == sizeof(data) &&
              rb->read(fd, draft.name, sizeof(draft.name)) == sizeof(draft.name) &&
              rb->read(fd, draft.genre, sizeof(draft.genre)) == sizeof(draft.genre) &&
-             rb->read(fd, draft.composer, sizeof(draft.composer)) == sizeof(draft.composer);
+             rb->read(fd, draft.composer, sizeof(draft.composer)) == sizeof(draft.composer) &&
+             (!with_playlists || rb->read(fd, draft.playlist, sizeof(draft.playlist)) == sizeof(draft.playlist));
         if (!ok)
             continue;
         draft.from = data[0] | (data[1] << 8);
@@ -189,6 +199,9 @@ static void load_stations(void)
         if (!rb->memchr(draft.name, '\0', sizeof(draft.name)) ||
             !rb->memchr(draft.genre, '\0', sizeof(draft.genre)) ||
             !rb->memchr(draft.composer, '\0', sizeof(draft.composer)) ||
+            !rb->memchr(draft.playlist, '\0', sizeof(draft.playlist)) ||
+            (draft.playlist[0] && (band < FIRST_CUSTOM || !draft.name[0] ||
+             (draft.playlist[0] != '/' && rb->strcmp(draft.playlist, "@")))) ||
             !valid_years(&draft) || (!draft.name[0] && band < FIRST_CUSTOM))
             continue;
         if (draft.name[0] && (band >= FIRST_CUSTOM || !same_filters(station, &draft)))
@@ -204,7 +217,10 @@ static bool save_stations(int changed, const struct station *replacement)
     int fd = rb->open(STATIONS_PATH ".tmp", O_CREAT | O_TRUNC | O_WRONLY, 0666);
     if (fd < 0)
         return false;
-    bool ok = rb->write(fd, "RBS1", 4) == 4;
+    bool with_playlists = false;
+    for (int band = FIRST_CUSTOM; band < BAND_COUNT; ++band)
+        with_playlists |= (band == changed ? replacement : &stations[band])->playlist[0] != '\0';
+    bool ok = rb->write(fd, with_playlists ? "RBS2" : "RBS1", 4) == 4;
     for (int band = 0; ok && band < BAND_COUNT; ++band)
     {
         const struct station *station = band == changed ? replacement : &stations[band];
@@ -213,7 +229,8 @@ static bool save_stations(int changed, const struct station *replacement)
         ok = rb->write(fd, data, sizeof(data)) == sizeof(data) &&
              rb->write(fd, station->name, sizeof(station->name)) == sizeof(station->name) &&
              rb->write(fd, station->genre, sizeof(station->genre)) == sizeof(station->genre) &&
-             rb->write(fd, station->composer, sizeof(station->composer)) == sizeof(station->composer);
+             rb->write(fd, station->composer, sizeof(station->composer)) == sizeof(station->composer) &&
+             (!with_playlists || rb->write(fd, station->playlist, sizeof(station->playlist)) == sizeof(station->playlist));
     }
     if (rb->close(fd) < 0)
         ok = false;
@@ -246,10 +263,10 @@ static void load_settings(void)
         return;
     ssize_t size = rb->read(fd, data, sizeof(data));
     rb->close(fd);
-    if (size != sizeof(data) || rb->memcmp(data, "RBR1", 4))
+    if ((size != sizeof(data) && size != sizeof(data) - 1) || rb->memcmp(data, "RBR1", 4))
         return;
 
-    for (int i = 0; i < SETTING_COUNT; ++i)
+    for (int i = 0; i < size - 4; ++i)
     {
         int value = data[4 + i];
         if (i == DELAY_MIN || i == DELAY_MAX)
@@ -258,7 +275,7 @@ static void load_settings(void)
             settings[i] = value;
         else if (i == SAVED_ERA && value >= ERA_70 && value <= ERA_10)
             settings[i] = value;
-        else if (i < SAVED_BAND && value <= 1)
+        else if ((i < SAVED_BAND || i == LIVE_DIAL) && value <= 1)
             settings[i] = value;
     }
     settings[DELAY_MAX] = MAX(settings[DELAY_MAX], settings[DELAY_MIN]);
@@ -275,7 +292,8 @@ static bool save_settings(void)
     int fd = rb->open(CONFIG_PATH ".tmp", O_CREAT | O_TRUNC | O_WRONLY, 0666);
     if (fd < 0)
         return false;
-    bool ok = rb->write(fd, data, sizeof(data)) == sizeof(data);
+    size_t size = sizeof(data) - !settings[LIVE_DIAL];
+    bool ok = rb->write(fd, data, size) == (ssize_t)size;
     if (rb->close(fd) < 0)
         ok = false;
     if (ok && rb->rename(CONFIG_PATH ".tmp", CONFIG_PATH) == 0)
@@ -302,11 +320,56 @@ static void restore_repeat(void)
     }
 }
 
+/* Shared playlist_storage: begin */
+#define PLAYLIST_TEMP RADIO_DIR "/playlist-index.tmp"
+#define ARTIST_UNREAD TRACK_AVAILABLE
+
+static unsigned int playlist_floor;
+static uint16_t playlist_bands;
+static int playlist_reader = -1;
+static int playlist_reader_band = -1;
+
+static void playlist_filename(char *buffer, size_t size, int band, bool index)
+{
+    rb->snprintf(buffer, size, index ? RADIO_DIR "/index-%d.tmp" :
+                 RADIO_DIR "/station-%d.m3u8", band - FIRST_CUSTOM + 1);
+}
+
+static const char *playlist_source(const struct station *station, int band,
+                                   char *buffer, size_t size)
+{
+    if (station->playlist[0] != '@')
+        return station->playlist;
+    playlist_filename(buffer, size, band, false);
+    return buffer;
+}
+
+static void close_playlist_reader(void)
+{
+    if (playlist_reader >= 0)
+        rb->close(playlist_reader);
+    playlist_reader = playlist_reader_band = -1;
+}
+
+static void discard_playlist_indexes(void)
+{
+    close_playlist_reader();
+    rb->remove(PLAYLIST_TEMP);
+    for (int band = FIRST_CUSTOM; band < BAND_COUNT; ++band)
+    {
+        char filename[sizeof(RADIO_DIR) + 32];
+        playlist_filename(filename, sizeof(filename), band, true);
+        rb->remove(filename);
+    }
+}
+/* Shared playlist_storage: end */
+
 static void flush_radio(void *unused)
 {
     (void)unused;
     save_settings();
     restore_repeat();
+    discard_playlist_indexes();
     if (catalog >= 0)
     {
         rb->close(catalog);
@@ -942,11 +1005,255 @@ static void discard_catalog(void)
     library_count = 0;
 }
 
+/* Shared playlist_index: begin */
+static int station_scan_action(long *next_poll)
+{
+    long now = *rb->current_tick;
+    if (!TIME_AFTER(now, *next_poll))
+        return ACTION_NONE;
+    *next_poll = now + MAX(1, HZ / 8);
+    rb->yield();
+    int action = rb->get_action(CONTEXT_STD, TIMEOUT_NOBLOCK);
+    return action == ACTION_STD_CANCEL || action == ACTION_STD_MENU ||
+           action == SYS_USB_CONNECTED ? action : ACTION_NONE;
+}
+
+static bool catalog_read(int fd, off_t offset, char *out, size_t size)
+{
+    if (rb->lseek(fd, offset, SEEK_SET) != offset)
+        return false;
+    ssize_t count = rb->read(fd, out, size);
+    return count > 0 && rb->memchr(out, '\0', count) != NULL;
+}
+
+static void release_playlist_index(int band)
+{
+    uint16_t mask = 1u << band;
+    if (!(playlist_bands & mask))
+        return;
+    for (unsigned int i = playlist_floor; i < capacity; ++i)
+        if (library[i].bands & mask)
+            library[i].bands = 0;
+    playlist_bands &= ~mask;
+}
+
+static void compact_playlist_floor(void)
+{
+    while (playlist_floor < capacity && !library[playlist_floor].bands)
+        ++playlist_floor;
+}
+
+static bool read_playlist_path(int track, char *out, size_t size)
+{
+    uint16_t membership = library[track].bands & playlist_bands;
+    for (int band = FIRST_CUSTOM; band < BAND_COUNT; ++band)
+    {
+        if (!(membership & (1u << band)))
+            continue;
+        if (playlist_reader_band != band)
+        {
+            char filename[sizeof(RADIO_DIR) + 32];
+            close_playlist_reader();
+            playlist_filename(filename, sizeof(filename), band, true);
+            playlist_reader = rb->open(filename, O_RDONLY);
+            if (playlist_reader < 0)
+                return false;
+            playlist_reader_band = band;
+        }
+        return catalog_read(playlist_reader, library[track].offset, out, size);
+    }
+    return false;
+}
+
+static struct {
+    int fd;
+    unsigned int cursor, seen, staged;
+    uint32_t offset;
+    int action;
+    const char *error;
+} playlist_scan;
+
+static unsigned int playlist_slot(void)
+{
+    while (playlist_scan.cursor > playlist_floor)
+    {
+        unsigned int index = --playlist_scan.cursor;
+        if (!library[index].bands)
+            return index;
+    }
+    if (playlist_floor == library_count)
+        return capacity;
+    playlist_scan.cursor = --playlist_floor;
+    return playlist_floor;
+}
+
+static bool visit_playlist_path(const char *filename)
+{
+    /* The core also checks for cancel. Count every callback so a native
+       cancellation cannot commit a partial list even if it returns success. */
+    int action = rb->get_action(CONTEXT_STD, TIMEOUT_NOBLOCK);
+    if (action == SYS_USB_CONNECTED || action == ACTION_STD_CANCEL || action == ACTION_STD_MENU)
+    {
+        playlist_scan.action = action;
+        return false;
+    }
+    ++playlist_scan.seen;
+    size_t size = rb->strlen(filename) + 1;
+    if (!catalog_filename(filename, size) ||
+        (rb->filetype_get_attr(filename) & FILE_ATTR_MASK) != FILE_ATTR_AUDIO)
+        return true;
+
+    uint32_t hash = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)filename; *p; ++p)
+        hash = (hash ^ *p) * 16777619u;
+    unsigned int slot = hash % capacity;
+    unsigned int probes = 0;
+    while (probes++ < capacity && candidates[slot] != UINT16_MAX)
+    {
+        unsigned int index = candidates[slot];
+        if (library[index].artist == hash &&
+            catalog_read(playlist_scan.fd, library[index].offset, path, sizeof(path)) &&
+            !rb->strcmp(path, filename))
+            return true;
+        if (++slot == capacity)
+            slot = 0;
+    }
+    if (!rb->file_exists(filename))
+        return true;
+    unsigned int index = playlist_slot();
+    if (index == capacity || probes > capacity)
+    {
+        playlist_scan.error = "Not enough memory to index this playlist";
+        return false;
+    }
+    if (rb->lseek(playlist_scan.fd, playlist_scan.offset, SEEK_SET) != (off_t)playlist_scan.offset ||
+        rb->write(playlist_scan.fd, filename, size) != (ssize_t)size)
+    {
+        /* This slot may have just extended the initialized range. */
+        library[index].bands = 0;
+        playlist_scan.error = "Could not write playlist index";
+        return false;
+    }
+    library[index] = (struct library_track){playlist_scan.offset, hash, TRACK_AVAILABLE, 0};
+    playlist_scan.offset += size;
+    candidates[slot] = index;
+    ++playlist_scan.staged;
+    return true;
+}
+
+static void finish_playlist_scan(int band, bool install)
+{
+    uint16_t mask = 1u << band;
+    if (install)
+    {
+        release_playlist_index(band);
+        playlist_bands |= mask;
+    }
+    for (unsigned int i = playlist_floor; i < capacity; ++i)
+        if (library[i].bands == TRACK_AVAILABLE)
+        {
+            library[i].bands = install ? TRACK_AVAILABLE | mask : 0;
+            library[i].artist = 0;
+            library[i].played = ARTIST_UNREAD;
+        }
+    compact_playlist_floor();
+    rb->remove(PLAYLIST_TEMP);
+}
+
+static bool scan_playlist(const struct station *station, int band)
+{
+    char source_buffer[sizeof(RADIO_DIR) + 32], line[MAX_PATH + 1];
+    const char *source = playlist_source(station, band, source_buffer, sizeof(source_buffer));
+    rb->memset(&playlist_scan, 0, sizeof(playlist_scan));
+    playlist_scan.fd = -1;
+    playlist_scan.cursor = capacity;
+    unsigned int expected = 0;
+    bool empty_managed = station->playlist[0] == '@' && !rb->file_exists(source);
+    int fd = empty_managed ? -1 : rb->open_utf8(source, O_RDONLY);
+    if (!empty_managed && fd < 0)
+    {
+        notice("Playlist file could not be opened");
+        return false;
+    }
+    rb->splash(0, "Reading playlist…");
+    if (fd >= 0)
+    {
+        int length;
+        long poll = *rb->current_tick;
+        while ((length = rb->read_line(fd, line, sizeof(line))) > 0)
+        {
+            playlist_scan.action = station_scan_action(&poll);
+            if (playlist_scan.action)
+                break;
+            if (rb->strlen(line) == sizeof(line) - 1)
+            {
+                length = -1;
+                break;
+            }
+            if (line[0] && line[0] != '#')
+                ++expected;
+        }
+        rb->close(fd);
+        if (playlist_scan.action == SYS_USB_CONNECTED)
+            handle_usb(playlist_scan.action);
+        if (playlist_scan.action || length < 0)
+        {
+            if (!playlist_scan.action)
+                notice("Playlist contains a long or unreadable line");
+            return false;
+        }
+    }
+    playlist_scan.fd = rb->open(PLAYLIST_TEMP, O_RDWR | O_CREAT | O_TRUNC, 0666);
+    if (playlist_scan.fd < 0)
+    {
+        notice("Could not write playlist index");
+        return false;
+    }
+    rb->memset(candidates, 0xff, capacity * sizeof(*candidates));
+    bool complete = !expected || rb->playlist_entries_iterate(source, NULL, visit_playlist_path);
+    if (!complete || playlist_scan.action || playlist_scan.seen != expected)
+    {
+        rb->close(playlist_scan.fd);
+        playlist_scan.fd = -1;
+        finish_playlist_scan(band, false);
+        if (playlist_scan.action == SYS_USB_CONNECTED)
+            handle_usb(playlist_scan.action);
+        else if (playlist_scan.error)
+            notice(playlist_scan.error);
+        return false;
+    }
+    return true;
+}
+
+static bool refresh_playlist(int band)
+{
+    if (!scan_playlist(&stations[band], band))
+        return false;
+    bool ok = rb->close(playlist_scan.fd) == 0;
+    playlist_scan.fd = -1;
+    if (playlist_reader_band == band)
+        close_playlist_reader();
+    char filename[sizeof(RADIO_DIR) + 32];
+    playlist_filename(filename, sizeof(filename), band, true);
+    if (ok && playlist_scan.staged && rb->rename(PLAYLIST_TEMP, filename) == 0)
+    {
+        finish_playlist_scan(band, true);
+        stale_bands &= ~(1u << band);
+        queues[band] = (struct station_queue){.last = -1};
+        return true;
+    }
+    bool empty = playlist_scan.staged == 0;
+    finish_playlist_scan(band, false);
+    notice(empty ? "No playable tracks in this playlist" : "Could not save playlist index");
+    return false;
+}
+/* Shared playlist_index: end */
+
 static bool build_catalog(void)
 {
     char filename[TAGCACHE_BUFSZ], tag[TAGCACHE_BUFSZ];
     uint32_t offset = 0;
-    uint16_t tune_mask = stale_bands & (1u << pending);
+    uint16_t tune_mask = stale_bands & ~playlist_bands & (1u << pending);
     bool ok = true;
 
     if (catalog_ready)
@@ -982,7 +1289,7 @@ static bool build_catalog(void)
         size_t size = rb->strlen(filename) + 1;
         if (!catalog_filename(filename, size))
             continue;
-        if (library_count == capacity)
+        if (library_count == playlist_floor)
         {
             notice("Library exceeds the radio's index capacity");
             ok = false;
@@ -1025,17 +1332,17 @@ static bool build_catalog(void)
 
 static bool read_path(int track)
 {
-    off_t offset = library[track].offset;
-    if (rb->lseek(catalog, offset, SEEK_SET) != offset)
-        return false;
-    ssize_t count = rb->read(catalog, path, sizeof(path));
-    return count > 0 && rb->memchr(path, '\0', count) != NULL;
+    return (unsigned int)track < library_count ?
+           catalog_read(catalog, library[track].offset, path, sizeof(path)) :
+           read_playlist_path(track, path, sizeof(path));
 }
 
 static bool refresh_station(int band)
 {
     const struct station *station = &stations[band];
     uint16_t mask = 1u << band;
+    if (station->playlist[0])
+        return refresh_playlist(band);
     if (!station->from && !station->to && !station->genre[0] && !station->composer[0])
     {
         for (unsigned int i = 0; i < library_count; ++i)
@@ -1086,6 +1393,8 @@ static bool refresh_station(int band)
         }
     }
 
+    release_playlist_index(band);
+    compact_playlist_floor();
     for (unsigned int i = 0; i < library_count; ++i)
     {
         library[i].bands &= ~mask;
@@ -1101,7 +1410,9 @@ static bool refresh_station(int band)
 static unsigned int collect(uint16_t mask, bool reset)
 {
     unsigned int count = 0;
-    for (unsigned int i = 0; i < library_count; ++i)
+    bool playlist = playlist_bands & mask;
+    unsigned int end = playlist ? capacity : library_count;
+    for (unsigned int i = playlist ? playlist_floor : 0; i < end; ++i)
     {
         if (reset)
             library[i].played &= ~mask;
@@ -1111,16 +1422,56 @@ static unsigned int collect(uint16_t mask, bool reset)
     return count;
 }
 
+static uint32_t track_artist(int track)
+{
+    struct library_track *entry = &library[track];
+    if (entry->played & ARTIST_UNREAD)
+    {
+        entry->played &= ~ARTIST_UNREAD;
+        if (read_path(track))
+        {
+            int fd = rb->open(path, O_RDONLY);
+            if (fd >= 0)
+            {
+                if (rb->get_metadata(&probe, fd, path) && probe.artist)
+                    entry->artist = artist_key(probe.artist);
+                rb->close(fd);
+            }
+        }
+    }
+    return entry->artist;
+}
+
 static unsigned int candidate_at(unsigned int count, int last)
 {
     unsigned int start = pick(count);
     if (last < 0 || count == 1)
         return start;
 
-    uint32_t previous = settings[DIFFERENT_ARTIST] ? library[last].artist : 0;
+    uint32_t previous = settings[DIFFERENT_ARTIST] ? track_artist(last) : 0;
     if (candidates[start] != last &&
-        (!previous || library[candidates[start]].artist != previous))
+        (!previous || track_artist(candidates[start]) != previous))
         return start;
+
+    /* A playlist can include unindexed files. Bound the number of additional
+       headers read to avoid probing a whole album or playlist before tuning. */
+    if ((unsigned int)last >= library_count && previous)
+    {
+        unsigned int fallback = start;
+        unsigned int limit = MIN(count - 1, 16u);
+        for (unsigned int step = 1; step <= limit; ++step)
+        {
+            unsigned int pos = (start + step) % count;
+            int track = candidates[pos];
+            if (track != last)
+            {
+                fallback = pos;
+                if (track_artist(track) != previous)
+                    return pos;
+            }
+        }
+        return fallback;
+    }
 
     unsigned int fallback = start, preferred = start;
     unsigned int alternatives = 0, different = 0;
@@ -1131,7 +1482,7 @@ static unsigned int candidate_at(unsigned int count, int last)
             continue;
         if (pick(++alternatives) == 0)
             fallback = pos;
-        if ((!previous || library[track].artist != previous) &&
+        if ((!previous || track_artist(track) != previous) &&
             pick(++different) == 0)
             preferred = pos;
     }
@@ -1188,20 +1539,102 @@ static void clear_track(void)
     year = 0;
 }
 
-static unsigned long random_elapsed(int track)
+/* Shared live_dial: begin */
+#define LIVE_MAX_TRACKS (2 * BATCH_SIZE)
+#define LIVE_MAX_TICKS (30u * 60u * HZ)
+
+static void park_live_station(void)
 {
-    if (!settings[RANDOM_POSITION] || !read_path(track))
+    if (!settings[LIVE_DIAL] || active < 0 || !now_path[0])
+        return;
+    struct station_queue *queue = &queues[active];
+    if (position < 0 || position >= queue->length)
+        return;
+    queue->next = position;
+    queue->off_air = true;
+    queue->live_tick = (uint32_t)*rb->current_tick;
+    queue->live_elapsed = elapsed;
+    queue->live_duration = duration;
+}
+
+static void stop_live_dial(void)
+{
+    for (int band = 0; band < BAND_COUNT; ++band)
+        if (queues[band].off_air)
+        {
+            ++queues[band].next;
+            queues[band].off_air = false;
+        }
+}
+
+static unsigned long track_length(int track)
+{
+    if (!read_path(track))
         return 0;
     int fd = rb->open(path, O_RDONLY);
     if (fd < 0)
         return 0;
     bool valid = rb->get_metadata(&probe, fd, path);
     rb->close(fd);
-    if (!valid || probe.length < 10000)
-        return 0;
+    return valid ? probe.length : 0;
+}
 
-    /* Resume by time. Keep at least 10% at each end and avoid overflow. */
-    return (probe.length / 100) * (10 + pick(81));
+static void save_live_position(struct station_queue *queue, uint32_t now,
+                               unsigned long start, unsigned long length)
+{
+    queue->live_tick = now;
+    queue->live_elapsed = start;
+    queue->live_duration = length;
+}
+
+static bool seek_live_station(int band, unsigned long *start)
+{
+    struct station_queue *queue = &queues[band];
+    if (!settings[LIVE_DIAL] || band == active || !queue->off_air)
+        return false;
+    uint32_t now = (uint32_t)*rb->current_tick;
+    uint32_t ticks = now - queue->live_tick;
+    if (ticks <= LIVE_MAX_TICKS)
+    {
+        unsigned long remaining = (unsigned long)ticks * 1000 / HZ;
+        unsigned long length = queue->live_duration;
+        unsigned long elapsed_on_track = queue->live_elapsed;
+        for (int skipped = 0; skipped < LIVE_MAX_TRACKS; ++skipped)
+        {
+            if (queue->next >= queue->length && !fill_queue(band))
+                return true;
+            if (!length)
+                length = track_length(queue->track[queue->next]);
+            elapsed_on_track = MIN(elapsed_on_track, length);
+            unsigned long left = length - elapsed_on_track;
+            if (remaining < left)
+            {
+                *start = elapsed_on_track + remaining;
+                save_live_position(queue, now, *start, length);
+                return true;
+            }
+            remaining -= left;
+            queue->last = queue->track[queue->next++];
+            elapsed_on_track = length = 0;
+        }
+    }
+
+    /* A long gap can require too many slow-disk reads. Land on the next
+       playable entry at a fresh position instead of blocking the tuner. */
+    if (queue->next >= queue->length && !fill_queue(band))
+        return true;
+    unsigned long length = track_length(queue->track[queue->next]);
+    *start = (length / 100) * (10 + pick(81));
+    save_live_position(queue, now, *start, length);
+    return true;
+}
+/* Shared live_dial: end */
+
+static unsigned long random_elapsed(int track)
+{
+    unsigned long length = settings[RANDOM_POSITION] ? track_length(track) : 0;
+    /* Keep at least 10% at each end. */
+    return length < 10000 ? 0 : (length / 100) * (10 + pick(81));
 }
 
 static void start_at(int index, unsigned long start)
@@ -1229,6 +1662,13 @@ static bool start_queue(int band, bool surprise)
     struct station_queue *queue = &queues[band];
     unsigned long start = 0;
     if (queue->next >= queue->length && !fill_queue(band))
+    {
+        notice("No playable tracks match this station");
+        return false;
+    }
+
+    bool live = seek_live_station(band, &start);
+    if (queue->next >= queue->length)
     {
         notice("No playable tracks match this station");
         return false;
@@ -1273,7 +1713,7 @@ static bool start_queue(int band, bool surprise)
         notice("Could not write the radio queue");
         return false;
     }
-    if (surprise)
+    if (surprise && !live)
         start = random_elapsed(queue->track[queue->next]);
 
     rb->audio_stop();
@@ -1294,6 +1734,7 @@ static bool start_queue(int band, bool surprise)
     }
 
     active = band;
+    queue->off_air = false;
     batch_has_played = false;
     message = NULL;
     start_at(queue->next, start);
@@ -1306,16 +1747,23 @@ static bool load_queue(int band, bool surprise)
     if (!(stale_bands & mask))
         return start_queue(band, surprise);
 
+    bool playlist_changed = stations[band].playlist[0] || (playlist_bands & mask);
     struct station_queue previous = queues[band];
     if (!refresh_station(band))
         return false;
     if (start_queue(band, surprise))
         return true;
-    if (active == band)
+    if (active == band && !playlist_changed)
     {
         /* A failed retune leaves the current Rockbox playlist running. */
         queues[band] = previous;
         stale_bands |= mask;
+    }
+    else if (active == band)
+    {
+        active = -1;
+        clear_track();
+        restore_repeat();
     }
     return false;
 }
@@ -1336,10 +1784,12 @@ static void begin_tune(int band, bool surprise)
     message = NULL;
 }
 
+static void capture_track(void);
+
 static void tune(void)
 {
     draw_tuning(catalog_ready ? "TUNING" : "INDEXING TRACKS", 0);
-    if (!build_catalog())
+    if (!stations[pending].playlist[0] && !build_catalog())
     {
         pending = -1;
         return;
@@ -1358,7 +1808,11 @@ static void tune(void)
         settings[SAVED_ERA] = band;
         dirty = true;
     }
+    if (active >= 0)
+        capture_track();
     remember_position();
+    if (band != active)
+        park_live_station();
     queues[band].failed_batches = 0;
     if (load_queue(band, pending_surprise))
     {
@@ -1422,7 +1876,11 @@ static void advance_batch(void)
     struct station_queue *queue = &queues[band];
     remember_position();
     queue->next = queue->length;
-    if (!load_queue(band, false))
+    /* A source edit or a saved song takes effect on the next retune.
+       Keep the current index valid while this batch and station are playing. */
+    bool changed_source = (stale_bands & (1u << band)) &&
+                          ((playlist_bands & (1u << band)) || stations[band].playlist[0]);
+    if (!(changed_source ? start_queue(band, false) : load_queue(band, false)))
         leave_station(NULL);
 }
 
@@ -1566,7 +2024,8 @@ static bool has_text(const char *text)
 
 static bool has_filters(const struct station *station)
 {
-    return station->from || station->to || has_text(station->genre) || has_text(station->composer);
+    return station->playlist[0] || station->from || station->to ||
+           has_text(station->genre) || has_text(station->composer);
 }
 
 static size_t append_name(char *name, struct label_span label, size_t budget)
@@ -1583,6 +2042,23 @@ static size_t append_name(char *name, struct label_span label, size_t budget)
 
 static void suggest_name(char *name)
 {
+    if (draft.playlist[0])
+    {
+        const char *source = draft.playlist;
+        if (source[0] == '@')
+            rb->strlcpy(name, "My Playlist FM", STATION_NAME_SIZE);
+        else
+        {
+            const char *slash = rb->strrchr(source, '/');
+            const char *base = slash ? slash + 1 : source;
+            const char *extension = rb->strrchr(base, '.');
+            struct label_span stem = trimmed_label(base, extension ? (size_t)(extension - base) : rb->strlen(base));
+            if (!append_name(name, stem, STATION_NAME_SIZE - 1))
+                rb->strlcpy(name, "Playlist FM", STATION_NAME_SIZE);
+        }
+        return;
+    }
+
     char years[20] = "";
     if (draft.from && draft.to && draft.from != draft.to)
         rb->snprintf(years, sizeof(years), "%u-%u", (unsigned)draft.from, (unsigned)draft.to);
@@ -1623,6 +2099,18 @@ static void suggest_name(char *name)
 }
 /* Shared names: end */
 
+static bool has_playlist_target(void);
+
+static const char *source_label(void)
+{
+    if (!draft.playlist[0])
+        return "Music database";
+    if (draft.playlist[0] == '@')
+        return "My own playlist";
+    const char *slash = rb->strrchr(draft.playlist, '/');
+    return slash ? slash + 1 : draft.playlist;
+}
+
 static void open_menu(enum radio_screen view, int focus)
 {
     screen = view;
@@ -1642,6 +2130,8 @@ static void open_menu(enum radio_screen view, int focus)
                 menu_items[menu_count++] = band;
         menu_items[menu_count++] = OPEN_SETTINGS;
         menu_items[menu_count++] = MANAGE_STATIONS;
+        if (has_playlist_target())
+            menu_items[menu_count++] = SAVE_TO_STATION;
         menu_items[menu_count++] = EXIT_RADIO;
         if (is_era(focus))
             focus = ERA_GROUP;
@@ -1664,13 +2154,26 @@ static void open_menu(enum radio_screen view, int focus)
         menu_items[menu_count++] = USE_SUGGESTION;
         menu_items[menu_count++] = OWN_NAME;
     }
+    else if (view == EDIT)
+    {
+        menu_items[menu_count++] = EDIT_NAME;
+        if (!draft.playlist[0])
+            for (int item = FROM_YEAR; item <= COMPOSER; ++item)
+                menu_items[menu_count++] = item;
+        if (edit_band >= FIRST_CUSTOM)
+            menu_items[menu_count++] = STATION_SOURCE;
+        menu_items[menu_count++] = VISIBLE;
+        menu_items[menu_count++] = PREVIEW_STATION;
+        menu_items[menu_count++] = SAVE_STATION;
+        if (stations[edit_band].name[0])
+            menu_items[menu_count++] = RESET_DELETE;
+    }
     else
     {
-        int count = SAVED_BAND;
-        if (view == EDIT)
-            count = stations[edit_band].name[0] ? RESET_DELETE + 1 : SAVE_STATION + 1;
-        for (int i = 0; i < count; ++i)
+        for (int i = 0; i < SAVED_BAND; ++i)
             menu_items[menu_count++] = i;
+        if (view == SETTINGS)
+            menu_items[menu_count++] = LIVE_DIAL;
     }
     selected = 0;
     for (int i = 0; i < menu_count; ++i)
@@ -1687,6 +2190,7 @@ static const char *menu_text(int item)
     case MANAGE_STATIONS: return "Manage Stations";
     case EXIT_RADIO: return "Exit radio";
     case ADD_STATION: return "New station";
+    case SAVE_TO_STATION: return "Save song to station";
     default: return stations[item].name;
     }
 }
@@ -1750,7 +2254,9 @@ static void draw_menu(void)
         else if (screen == EDIT)
         {
             value_x = 120;
-            text = item <= VISIBLE ? edit_label[item] : item == SAVE_STATION ? "Save station" :
+            text = item <= VISIBLE ? edit_label[item] : item == STATION_SOURCE ? "Source" :
+                   item == PREVIEW_STATION ? "Preview station" :
+                   item == SAVE_STATION ? "Save station" :
                    edit_band < FIRST_CUSTOM ? "Restore preset defaults" : "Delete station";
             switch (item)
             {
@@ -1768,6 +2274,7 @@ static void draw_menu(void)
             case GENRE: value = draft.genre[0] ? draft.genre : "Any"; break;
             case COMPOSER: value = draft.composer[0] ? draft.composer : "Any"; break;
             case VISIBLE: value = draft.visible ? "Yes" : "No"; break;
+            case STATION_SOURCE: value = source_label(); break;
             }
         }
         else if (screen == NAME_OPTIONS)
@@ -2057,19 +2564,290 @@ static void edit_tag(int tag, char *value)
 }
 /* Shared picker: end */
 
+/* Shared preview: begin */
+#define PREVIEW_SAMPLES 5
+
+struct station_preview {
+    unsigned int count;
+    unsigned int samples;
+    char titles[PREVIEW_SAMPLES][96];
+};
+
+static void preview_add(struct station_preview *preview, const char *name)
+{
+    ++preview->count;
+    if (preview->samples < PREVIEW_SAMPLES)
+    {
+        char *title = preview->titles[preview->samples++];
+        append_name(title, raw_label(name), sizeof(preview->titles[0]) - 1);
+    }
+}
+
+static const char *preview_row(int row, void *data, char *buffer, size_t size)
+{
+    const struct station_preview *preview = data;
+    if (row > 0)
+        return preview->titles[row - 1];
+    rb->snprintf(buffer, size, "%u %s", preview->count,
+                 preview->count == 1 ? "matching track" : "matching tracks");
+    return buffer;
+}
+
+static bool preview_playlist(struct station_preview *preview)
+{
+    if (!scan_playlist(&draft, edit_band))
+        return false;
+    for (unsigned int i = playlist_floor; i < capacity && preview->samples < PREVIEW_SAMPLES; ++i)
+    {
+        if (library[i].bands != TRACK_AVAILABLE ||
+            !catalog_read(playlist_scan.fd, library[i].offset, path, sizeof(path)))
+            continue;
+        const char *slash = rb->strrchr(path, '/');
+        const char *name = slash ? slash + 1 : path;
+        int fd = rb->open(path, O_RDONLY);
+        if (fd >= 0)
+        {
+            if (rb->get_metadata(&probe, fd, path) && probe.title && *probe.title)
+                name = probe.title;
+            rb->close(fd);
+        }
+        preview_add(preview, name);
+    }
+    preview->count = playlist_scan.staged;
+    rb->close(playlist_scan.fd);
+    playlist_scan.fd = -1;
+    finish_playlist_scan(edit_band, false);
+    return true;
+}
+
+static bool preview_database(struct station_preview *preview)
+{
+    if (!valid_years(&draft))
+    {
+        notice("From year must be before or equal to To year");
+        return false;
+    }
+    if (!rb->tagcache_search(&search, tag_filename))
+    {
+        rb->tagcache_search_finish(&search);
+        notice("Initialize or update Rockbox's Database");
+        return false;
+    }
+
+    char filename[TAGCACHE_BUFSZ], tag[TAGCACHE_BUFSZ];
+    long poll = *rb->current_tick;
+    int action = ACTION_NONE;
+    rb->splash(0, "Checking station…");
+    while (rb->tagcache_get_next(&search, filename, sizeof(filename)))
+    {
+        action = station_scan_action(&poll);
+        if (action)
+            break;
+        bool matches = catalog_filename(filename, rb->strlen(filename) + 1) &&
+                       station_matches(&draft, rb->tagcache_get_numeric(&search, tag_year), tag);
+        if (!matches)
+            continue;
+        if (preview->samples == PREVIEW_SAMPLES)
+            ++preview->count;
+        else if (rb->tagcache_retrieve(&search, search.idx_id, tag_title, tag, sizeof(tag)) &&
+            !missing_label(raw_label(tag)))
+            preview_add(preview, tag);
+        else
+        {
+            const char *basename = rb->strrchr(filename, '/');
+            preview_add(preview, basename ? basename + 1 : filename);
+        }
+    }
+    rb->tagcache_search_finish(&search);
+    if (action == SYS_USB_CONNECTED)
+        handle_usb(action);
+    return !action;
+}
+
+static void preview_station(void)
+{
+    struct station_preview preview = {0};
+    bool ok = draft.playlist[0] ? preview_playlist(&preview) : preview_database(&preview);
+    if (!ok)
+        return;
+
+    struct simplelist_info info;
+    rb->simplelist_info_init(&info, "Station preview", preview.samples + 1, &preview);
+    info.get_name = preview_row;
+    info.action_callback = tag_picker_event;
+    info.hide_theme = true;
+    if (rb->simplelist_show_list(&info))
+    {
+        usb = true;
+        flush_radio(NULL);
+    }
+}
+/* Shared preview: end */
+
+/* Shared playlist_editor: begin */
+static const char *playlist_option(int row, void *unused, char *buffer, size_t size)
+{
+    (void)unused;
+    (void)buffer;
+    (void)size;
+    static const char *const options[] = {"Music database", "Choose playlist file…", "My own playlist"};
+    return options[row];
+}
+
+static void edit_source(void)
+{
+    struct simplelist_info info;
+    rb->simplelist_info_init(&info, "Station source", 3, NULL);
+    info.selection = !draft.playlist[0] ? 0 : draft.playlist[0] == '@' ? 2 : 1;
+    info.get_name = playlist_option;
+    info.action_callback = tag_picker_event;
+    info.hide_theme = true;
+    if (rb->simplelist_show_list(&info))
+    {
+        usb = true;
+        flush_radio(NULL);
+    }
+    if (usb || info.selection < 0)
+        return;
+    if (info.selection == 0)
+        draft.playlist[0] = '\0';
+    else if (info.selection == 2)
+        rb->strlcpy(draft.playlist, "@", sizeof(draft.playlist));
+    else
+    {
+        char selection[MAX_PATH];
+        struct browse_context browse = {
+            .dirfilter = SHOW_PLAYLIST,
+            .flags = BROWSE_SELECTONLY | BROWSE_NO_CONTEXT_MENU | BROWSE_DIRFILTER,
+            .title = "Choose playlist",
+            .icon = Icon_Playlist,
+            .root = "/",
+            .buf = selection,
+            .bufsize = sizeof(selection),
+        };
+        rb->rockbox_browse(&browse);
+        if (!(browse.flags & BROWSE_SELECTED))
+            return;
+        const char *extension = rb->strrchr(selection, '.');
+        if (selection[0] != '/' || !extension ||
+            (rb->strcasecmp(extension, ".m3u8") && rb->strcasecmp(extension, ".m3u")))
+        {
+            notice("Choose an M3U or M3U8 playlist");
+            return;
+        }
+        rb->strlcpy(draft.playlist, selection, sizeof(draft.playlist));
+    }
+    open_menu(EDIT, STATION_SOURCE);
+}
+
+static bool has_playlist_target(void)
+{
+    for (int band = FIRST_CUSTOM; band < BAND_COUNT; ++band)
+        if (stations[band].playlist[0] == '@')
+            return true;
+    return false;
+}
+
+static const char *playlist_target(int row, void *data, char *buffer, size_t size)
+{
+    (void)buffer;
+    (void)size;
+    return stations[((const int *)data)[row]].name;
+}
+
+static void append_station_track(int band)
+{
+    char filename[sizeof(RADIO_DIR) + 32], line[MAX_PATH + 2];
+    playlist_filename(filename, sizeof(filename), band, false);
+    int fd = rb->open(filename, O_CREAT | O_RDWR, 0666);
+    if (fd < 0)
+    {
+        notice("Could not open station playlist");
+        return;
+    }
+    int received;
+    while ((received = rb->read_line(fd, line, sizeof(line))) > 0)
+        if (!rb->strcmp(line, now_path))
+        {
+            rb->close(fd);
+            notice("Song is already in this station");
+            return;
+        }
+    off_t end = received < 0 ? -1 : rb->lseek(fd, 0, SEEK_END);
+    bool ok = end >= 0;
+    bool needs_newline = false;
+    if (end > 0)
+    {
+        char last;
+        ok = rb->lseek(fd, -1, SEEK_END) == end - 1 && rb->read(fd, &last, 1) == 1;
+        needs_newline = ok && last != '\n';
+    }
+    if (ok)
+    {
+        line[0] = '\n';
+        int length = rb->snprintf(line + 1, sizeof(line) - 1, "%s\n", now_path);
+        const char *out = needs_newline ? line : line + 1;
+        length += needs_newline;
+        ok = rb->write(fd, out, length) == length;
+        if (!ok)
+            rb->ftruncate(fd, end);
+    }
+    if (rb->close(fd) < 0)
+        ok = false;
+    if (ok)
+        stale_bands |= 1u << band;
+    notice(ok ? "Song saved to station" : "Could not save song to station");
+}
+
+static void save_song_to_station(void)
+{
+    if (active < 0 || !catalog_filename(now_path, rb->strlen(now_path) + 1))
+    {
+        notice("Play a radio track first");
+        return;
+    }
+    int bands[CUSTOM_STATIONS], count = 0;
+    for (int band = FIRST_CUSTOM; band < BAND_COUNT; ++band)
+        if (stations[band].playlist[0] == '@')
+            bands[count++] = band;
+    if (!count)
+    {
+        notice("Create a station with My own playlist");
+        return;
+    }
+    struct simplelist_info info;
+    rb->simplelist_info_init(&info, "Save song to station", count, bands);
+    info.get_name = playlist_target;
+    info.action_callback = tag_picker_event;
+    info.hide_theme = true;
+    if (rb->simplelist_show_list(&info))
+    {
+        usb = true;
+        flush_radio(NULL);
+    }
+    if (!usb && info.selection >= 0)
+        append_station_track(bands[info.selection]);
+}
+/* Shared playlist_editor: end */
+
 static void finish_station_edit(bool deleting)
 {
     bool automatic_name = false;
     if (!deleting)
     {
-        if (!valid_years(&draft))
+        if (!draft.playlist[0] && !valid_years(&draft))
         {
             notice("From year must be before or equal to To year");
             return;
         }
+        if (draft.playlist[0])
+        {
+            draft.from = draft.to = 0;
+            draft.genre[0] = draft.composer[0] = '\0';
+        }
         if (!stations[edit_band].name[0] && !has_filters(&draft))
         {
-            notice("Choose at least one station filter");
+            notice("Choose a filter or playlist source");
             return;
         }
         automatic_name = !draft.name[0];
@@ -2079,7 +2857,13 @@ static void finish_station_edit(bool deleting)
     struct station *station = &stations[edit_band];
     const struct station empty = {0};
     const struct station *replacement = deleting ? &empty : &draft;
-    if (!save_stations(edit_band, replacement))
+    bool was_managed = station->playlist[0] == '@';
+    bool will_be_managed = replacement->playlist[0] == '@';
+    char managed_path[sizeof(RADIO_DIR) + 32];
+    if (was_managed != will_be_managed)
+        playlist_filename(managed_path, sizeof(managed_path), edit_band, false);
+    if ((will_be_managed && !was_managed && rb->file_exists(managed_path) &&
+         rb->remove(managed_path) < 0) || !save_stations(edit_band, replacement))
     {
         if (automatic_name)
             draft.name[0] = '\0';
@@ -2090,6 +2874,13 @@ static void finish_station_edit(bool deleting)
     if (deleting || !station->name[0] || !same_filters(station, &draft))
         stale_bands |= 1u << edit_band;
     *station = *replacement;
+    if (was_managed && !will_be_managed)
+        rb->remove(managed_path);
+    if (deleting)
+    {
+        release_playlist_index(edit_band);
+        compact_playlist_floor();
+    }
 
     if (deleting)
     {
@@ -2127,6 +2918,8 @@ static void edit_action(int item)
     case GENRE: edit_tag(tag_genre, draft.genre); break;
     case COMPOSER: edit_tag(tag_composer, draft.composer); break;
     case VISIBLE: draft.visible = !draft.visible; break;
+    case PREVIEW_STATION: preview_station(); break;
+    case STATION_SOURCE: edit_source(); break;
     case SAVE_STATION: finish_station_edit(false); break;
     case RESET_DELETE:
         if (edit_band < FIRST_CUSTOM)
@@ -2142,7 +2935,7 @@ static void edit_action(int item)
 
 static void change_setting(int delta)
 {
-    int index = selected;
+    int index = menu_items[selected];
     if (index == DELAY_MIN || index == DELAY_MAX)
     {
         settings[index] = MIN(MAX((int)settings[index] + delta, 0), MAX_DELAY);
@@ -2150,7 +2943,11 @@ static void change_setting(int delta)
             settings[index == DELAY_MIN ? DELAY_MAX : DELAY_MIN] = settings[index];
     }
     else
+    {
         settings[index] ^= 1;
+        if (index == LIVE_DIAL && !settings[index])
+            stop_live_dial();
+    }
     dirty = true;
 }
 
@@ -2275,6 +3072,8 @@ static bool input(long button)
             open_menu(SETTINGS, 0);
         else if (item == MANAGE_STATIONS)
             open_menu(MANAGE, ADD_STATION);
+        else if (item == SAVE_TO_STATION)
+            save_song_to_station();
         else if (item == EXIT_RADIO)
             return false;
     }
@@ -2293,6 +3092,7 @@ enum plugin_status plugin_start(const void *parameter)
         return PLUGIN_ERROR;
     }
     candidates = (uint16_t *)(library + capacity);
+    playlist_floor = capacity;
     for (int band = 0; band < BAND_COUNT; ++band)
         queues[band].last = -1;
     random_state = (uint32_t)*rb->current_tick ^ 0xa8b4135fu;
@@ -2344,6 +3144,8 @@ enum plugin_status plugin_start(const void *parameter)
     restore_repeat();
     if (catalog >= 0)
         discard_catalog();
+    if (!usb)
+        discard_playlist_indexes();
     if (!usb && !save_settings())
         rb->splash(HZ, "Could not save radio settings");
     return usb ? PLUGIN_USB_CONNECTED : PLUGIN_OK;

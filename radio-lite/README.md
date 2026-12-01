@@ -1,6 +1,6 @@
 # Rockbox Radio Lite
 
-Radio Lite plays offline stations from your Rockbox music database. It starts with Rockbox's standard lists, keyboard, and playback actions. You can also open a retro tuner that adapts to the player's screen.
+Radio Lite plays offline stations from your Rockbox music database or playlists. It starts with Rockbox's standard lists, keyboard, and playback actions. You can also open a retro tuner that adapts to the player's screen.
 
 ![Radio Lite’s optional retro tuner in the iPod Video simulator](tuner.png)
 
@@ -8,17 +8,18 @@ Radio Lite plays offline stations from your Rockbox music database. It starts wi
 
 The Lite package contains one C source file and a build patch. Build `rockbox_radio_lite.rock` for the Rockbox target and firmware on your player, then copy it to `/.rockbox/rocks/apps/`. Rockbox checks the target ID and plugin API when it loads a `.rock` file.
 
-Initialize the Rockbox Database if needed, then open **Plugins → Applications → rockbox_radio_lite**. The first launch uses Surprise Start by default. Use your player's normal Back action to cancel tuning.
+Initialize the Rockbox Database if you use presets or metadata stations, then open **Plugins → Applications → rockbox_radio_lite**. The first launch uses Surprise Start by default. Use your player's normal Back action to cancel tuning.
 
 Radio Lite can be installed alongside Rockbox Radio. Its stations, settings, and working playlists live in `/.rockbox/rocks/apps/rockbox-radio-lite/`.
 
 ## Use it
 
 - **Stations** tunes to a preset or a saved station. Choose **Retro tuner** from the main menu to see the animated display on roomier color screens or the compact layout on smaller and monochrome screens. Use your normal Select or Menu action to return to the controls.
-- **Manage Stations → New station** opens one editor. Choose any combination of Year, Genre, and Composer filters, with at least one filter for a new station. Year bounds are inclusive. A blank side or `0000` leaves that side open.
+- **Manage Stations → New station** opens one editor. Choose a playlist under **Source** or set at least one Year, Genre, or Composer filter. Year bounds are inclusive. A blank side or `0000` leaves that side open. Choose **Preview station** to see the match count and sample titles before saving.
 - Pick a **Genre** or **Composer** value from the Database, use **Type a tag…** to enter one, or choose **Any** to clear it. A song must match every filter you set. Composer looks for one complete label in a semicolon-separated value. [Composer tagging guide](../docs/composer-stations.md)
 - Save to use the suggested name or open **Name** to type one. Edit a saved station to change filters, rename it, set **Show in list** to **No**, or delete it. Presets can be restored.
-- **Settings** includes Surprise Start, station recall, full-cycle shuffle, and artist separation. Turn on **Open retro tuner** to open the retro view automatically after tuning.
+- **Save song to station** appears in the main menu when you have a station created with **My own playlist**. Use it while a radio track is playing to add that track. [Playlist Stations and Live Dial guide](../docs/station-playback.md)
+- **Settings** includes Surprise Start, station recall, full-cycle shuffle, artist separation, and **Live Dial** to advance visited stations while you listen elsewhere. Turn on **Open retro tuner** to open the retro view automatically after tuning.
 
 Radio Lite plays files already on the player. Update the Rockbox Database after retagging files. Tuning replaces the current playback queue. The loaded batch can keep playing after exit, and future batches are queued while the plugin runs.
 
@@ -42,7 +43,7 @@ Replace `YOUR_ROCKBOX_TARGET` with your player’s Rockbox target. If its build 
 
 ## Verification
 
-The Lite and original source patches apply together in either order. See the [v1.3.0 verification notes](../docs/verification.md) for the Lite build and simulator checks. Physical-device testing is pending.
+The Lite and original source patches apply together in either order. See the [v1.4.0 verification notes](../docs/verification.md) for the Lite build and simulator checks. Physical-device testing is pending.
 
 ## License
 

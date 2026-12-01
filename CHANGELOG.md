@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.4.0
+
+### Rockbox Radio — iPod Video
+
+- Preview a station from the clickwheel editor and save the currently playing track to your own playlist station from the station list.
+- Enable Live Dial in the tuner’s Settings. The ready-to-install Rockbox 4.0 plugin targets iPod Video 5G and 5.5G.
+
+### Rockbox Radio Lite
+
+- Preview and create playlist stations with standard Rockbox menus. **Save song to station** is in the main menu.
+- Live Dial also works with the optional retro tuner. The release includes the portable C source, build patch, and installation instructions.
+
+### Both editions
+
+- Preview a station’s match count and up to five sample titles before saving.
+- Tune into existing M3U and M3U8 playlists, or make a private playlist station and add tracks from inside Radio.
+- Live Dial advances visited stations while you are tuned elsewhere. It is off by default and starts a fresh timeline each time you open Radio.
+- Existing metadata stations and settings load from v1.3.0 and earlier. Each edition keeps its own data and eight custom station slots.
+
 ## v1.3.0
 
 ### Rockbox Radio — iPod Video

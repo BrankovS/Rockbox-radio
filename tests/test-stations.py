@@ -37,7 +37,7 @@ enum { tag_genre, tag_composer, ACTION_NONE, ACTION_STD_MENU, ACTION_STD_CANCEL,
 struct station {
     uint16_t from, to;
     bool visible;
-    char name[STATION_NAME_SIZE], genre[TAGCACHE_BUFSZ], composer[TAGCACHE_BUFSZ];
+    char name[STATION_NAME_SIZE], genre[TAGCACHE_BUFSZ], composer[TAGCACHE_BUFSZ], playlist[260];
 };
 struct fake_search { int idx_id; };
 struct gui_synclist { int unused; };
@@ -140,6 +140,7 @@ static const struct {
     void (*tagcache_search_finish)(struct fake_search *);
     int (*snprintf)(char *, size_t, const char *, ...);
     size_t (*strlcpy)(char *, const char *, size_t);
+    char *(*strrchr)(const char *, int);
     void *(*memcpy)(void *, const void *, size_t);
     void *(*memset)(void *, int, size_t);
     void (*yield)(void);
@@ -151,7 +152,7 @@ static const struct {
     int (*kbd_input)(char *, int, unsigned short *);
     const long *current_tick;
 } api = { strlen, strchr, compare_n_ascii, strcmp, compare_ascii, retrieve,
-          db_search, db_read, db_finish, snprintf, copy_string, memcpy, memset, yield_noop,
+          db_search, db_read, db_finish, snprintf, copy_string, strrchr, memcpy, memset, yield_noop,
           get_action, qsort, splash, list_init, list_show, kbd_input, &ticks };
 #define rb (&api)
 '''
@@ -196,7 +197,8 @@ unsigned menu_full(void) { return picker_full; }
 def load_edition(source, folder):
     sections = dict(SECTION.findall(source.read_text(encoding='utf-8')))
     test_source = folder / 'stations.c'
-    test_source.write_text(MOCK_API + '\n'.join(sections.values()) + WRAPPERS, encoding='utf-8')
+    test_source.write_text(MOCK_API + '\n'.join(sections[name] for name in ('matching', 'names', 'picker')) +
+                           WRAPPERS, encoding='utf-8')
     library = folder / ('stations.dll' if os.name == 'nt' else 'stations.so')
     args = ['-std=c99', '-O2', '-Wextra', '-Wall', '-Werror', '-shared']
     if os.name != 'nt':
