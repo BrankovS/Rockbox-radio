@@ -19,6 +19,6 @@ The compiled plugin code produced no C diagnostics. The native Rockbox linker em
 
 ## Reproduce the host checks
 
-Run `python3 tests/test-stations.py` with GCC on PATH. It compiles the embedded station code from each shipped C file and exercises all filter combinations, Unicode folding, malformed or missing tags, label deduplication, and a picker stress case. `python3 tools/sync-station-code.py --check` checks that the common code is present identically in both standalone files. Build or run either edition without the development scripts.
+Run `python3 tests/test-stations.py` with GCC on PATH. It compiles the embedded station code from each shipped C file and exercises all filter combinations, Unicode folding, malformed or missing tags, label deduplication, and a picker stress case. Python 3.13 supplies Unicode 15.1, the reference for the exhaustive case-folding check. Other Unicode versions run the fixed case-folding fixtures. `python3 tools/sync-station-code.py --check` checks that the common code is present identically in both standalone files. Build or run either edition without the development scripts.
 
 Run `python3 tools/package-release.py v1.3.0 <output-directory>` to verify the build manifest, patch payloads, and binary header, and create the two release assets.

@@ -3,7 +3,7 @@ name: Publish Rockbox Radio release
 on:
   push:
     branches: [main]
-    paths: ['releases/v1.3.0.sha256']
+    paths: ['releases/v1.3.0.sha256', '.github/workflows/release.yml']
 
 jobs:
   publish:
@@ -13,34 +13,20 @@ jobs:
     permissions:
       contents: write
     concurrency: rockbox-radio-release
+    env:
+      VERSION: v1.3.0
     steps:
       - name: Fetch the verified release commit
         run: |
           git clone --quiet "https://github.com/${GITHUB_REPOSITORY}.git" .
           git checkout --quiet --detach "$GITHUB_SHA"
-      - name: Find the new release manifest
-        id: version
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: |
-          mapfile -t manifests < <(git diff --name-only --diff-filter=A "$BEFORE" "$GITHUB_SHA" -- releases |
-            grep -E '^releases/v[0-9]+\.[0-9]+\.[0-9]+\.sha256$')
-          if [[ "${#manifests[@]}" -ne 1 ]]; then
-            echo 'Exactly one new version manifest is required.' >&2
-            exit 1
-          fi
-          version=${manifests[0]#releases/}
-          echo "tag=${version%.sha256}" >> "$GITHUB_OUTPUT"
       - name: Check both editions and prepare assets
-        env:
-          VERSION: ${{ steps.version.outputs.tag }}
         run: |
           python3 tests/test-stations.py
           python3 tools/package-release.py "$VERSION" "$RUNNER_TEMP/radio-release"
       - name: Publish with both assets
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.tag }}
         run: |
           if git rev-parse --verify "refs/tags/$VERSION" >/dev/null 2>&1 ||
              gh release view "$VERSION" >/dev/null 2>&1; then

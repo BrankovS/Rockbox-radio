@@ -10,11 +10,13 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITIONS = ('ipod-video/rockbox_radio.c', 'radio-lite/rockbox_radio_lite.c')
 SECTION = re.compile(r'(?ms)^/\* Shared ([a-z_]+): begin \*/\n(.*?)^/\* Shared \1: end \*/$')
+CASEFOLD_VERSION = re.compile(r'/\* Unicode ([\d.]+) default case folding\. \*/')
 
 MOCK_API = r'''
 #include <stdbool.h>
@@ -211,7 +213,7 @@ def load_edition(source, folder):
     return dll
 
 
-def verify(dll):
+def verify(dll, check_all_folds):
     match, station = dll.matches_composer, dll.matches_station
     names = b' Rainy Day Radio ; ;  Night Drive FM\t;rainy day radio;Melancholy FM; '
     for label in (b'rAINY day RADIO', b'\tNight Drive FM ', b'melancholy fm'):
@@ -226,11 +228,12 @@ def verify(dll):
     assert match('\u00a0Straẞe;\u2003ÉTÉ\u3000'.encode(), b'STRASSE')
     assert match('\u00a0Straẞe;\u2003ÉTÉ\u3000'.encode(), 'été'.encode())
     assert not match(b'Bad\xff; next', b'Bad\xfe')
-    for code in range(1, 0x110000):
-        original = chr(code)
-        folded = original.casefold()
-        if original != folded:
-            assert match(original.encode(), folded.encode()), hex(code)
+    if check_all_folds:
+        for code in range(1, 0x110000):
+            original = chr(code)
+            folded = original.casefold()
+            if original != folded:
+                assert match(original.encode(), folded.encode()), hex(code)
 
     for years, genre, composer in itertools.product((False, True), repeat=3):
         bounds = (1980, 1989) if years else (0, 0)
@@ -269,12 +272,16 @@ def verify(dll):
 
 if __name__ == '__main__':
     subprocess.run([sys.executable, str(ROOT / 'tools/sync-station-code.py'), '--check'], check=True)
+    version = CASEFOLD_VERSION.search((ROOT / EDITIONS[0]).read_text(encoding='utf-8')).group(1)
+    check_all_folds = version == unicodedata.unidata_version
+    if not check_all_folds:
+        print(f'Running fixed case-folding fixtures (host Unicode {unicodedata.unidata_version}, tables {version}).')
     with tempfile.TemporaryDirectory() as temp:
         for i, edition in enumerate(EDITIONS):
             folder = Path(temp) / str(i)
             folder.mkdir()
             dll = load_edition(ROOT / edition, folder)
-            verify(dll)
+            verify(dll, check_all_folds)
             # Windows will not let TemporaryDirectory remove a loaded DLL.
             if os.name == 'nt':
                 import _ctypes
