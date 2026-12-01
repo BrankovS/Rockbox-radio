@@ -1,6 +1,6 @@
 # Rockbox Radio
 
-Turn the music on your Rockbox player into shuffle stations. Tune into the whole library, pick an era, or create a station using year and Genre tags. Rockbox Radio uses the player's music database and plays offline.
+Turn the music on your Rockbox player into shuffle stations. Tune into the whole library, pick an era, or combine Year, Genre, and Composer filters. Rockbox Radio uses the player's music database and plays offline.
 
 ## Choose your edition
 
@@ -24,6 +24,8 @@ Compiled plugins are specific to their Rockbox target and firmware. Each edition
 
 ## Make a station
 
-Open **Manage Stations → New station** and choose **Years**, **Genre**, or **Years + Genre**. Set your filters and save the suggested name or enter your own. For example, 1940 through 1960 suggests `1940-1960 FM`, and Rap on its own suggests `Rap FM`. You can also edit a saved station to filter on Composer, or hide it from the tuning list.
+Open **Manage Stations → New station**. Choose at least one filter, then keep the suggested name or enter your own. Year bounds are inclusive. A track must match every filter you set.
 
-See the [changelog](CHANGELOG.md) for what changed in 1.2.0.
+To put a song in several custom stations, use one Composer text value such as `Rainy Day Radio; Night Drive FM`, update the Rockbox Database, and choose one of those labels as the station’s **Composer** filter. Labels are matched in full, regardless of case or surrounding spaces. Radio reads the tags without writing to music files. Keep genuine composer credits if you use that field for credits. [Tagging guide](docs/composer-stations.md)
+
+See the [changelog](CHANGELOG.md) for what changed in v1.3.0.

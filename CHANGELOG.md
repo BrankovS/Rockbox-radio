@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.3.0
+
+### Rockbox Radio — iPod Video
+
+- The clickwheel station editor opens directly from **New station** and supports Composer-only stations and every Year, Genre, and Composer combination.
+- Renamed the visibility control to **Show in list**. The ready-to-install Rockbox 4.0 plugin has been rebuilt for iPod Video 5G and 5.5G.
+
+### Rockbox Radio Lite
+
+- The standard Rockbox menus use the same filter combinations, naming, and station management. The plain menu remains the default and the retro tuner is optional.
+- The release includes the standalone C source and matching build patch for ports.
+
+### Both editions
+
+- One song can belong to multiple Composer stations through semicolon-separated labels. Complete labels match without regard to case or surrounding whitespace.
+- Pick individual Composer labels from a deduplicated list or enter one manually. Suggested names account for the selected filters.
+- Year and Genre checks run before Composer lookups where possible. The Composer picker reuses the queue's scratch buffer with a bounded index.
+- Restarting a track starts it from the beginning immediately and preserves the paused state.
+- Saved stations and settings from 1.2.0 retain their format, including older filters that stored the entire Composer field.
+
 ## 1.2.0
 
 ### Rockbox Radio for iPod Video

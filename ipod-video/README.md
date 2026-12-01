@@ -21,11 +21,11 @@ Rockbox Radio is an offline FM-style player for the Apple iPod Video 5G and 5.5G
 
 ### Make or edit a station
 
-From the tuner, press **Select → Manage Stations → New station**, then choose **Years**, **Genre**, or **Years + Genre**. Set the filters and choose **Save station** to use the suggested name. Open **Name** to see the suggestion or choose **Enter my own**. Press **Play** to accept a name entered with the Rockbox keyboard. You can save up to eight custom stations.
+From the tuner, press **Select → Manage Stations → New station**. Choose at least one filter, then choose **Save station** to use the suggested name. Open **Name** to see the suggestion or choose **Enter my own**. Press **Play** to accept a name entered with the Rockbox keyboard. You can save up to eight custom stations.
 
-- **Years** uses inclusive bounds. Use the wheel to change a digit, Previous or Next to move between digits, and Select to set the year. Set at least one bound, using `0000` on either side for an open end. A range of 1940 to 1960 suggests `1940-1960 FM`.
-- **Genre** uses tags from the Rockbox Database. Choosing Rap suggests `Rap FM` and includes Rap tracks of any year. **Years + Genre** requires both filters to match. For example, choose Pop and 1990 to 2007 for `Pop 1990-2007 FM`. Use **Type a tag…** to enter a value manually. After retagging files, update the Rockbox Database and reopen Radio.
-- Select any preset or saved station in **Manage Stations** to edit its name, year bounds, Genre, or Composer. Use **Any** to clear a filter. Set **Show in tuner** to **No** to hide a station. To undo preset edits, choose **Restore preset defaults**, then **Save station**. Custom stations can be deleted.
+- **From year** and **To year** use inclusive bounds. Use the wheel to change a digit, Previous or Next to move between digits, and Select to set the year. Use `0000` for an open bound.
+- **Genre** and **Composer** each offer values from the Rockbox Database, **Type a tag…** for manual entry, and **Any** to clear the filter. A song must match every filter you set. Composer looks for one complete label within a semicolon-separated value. [Composer tagging guide](../docs/composer-stations.md)
+- Select a preset or saved station in **Manage Stations** to change its filters, rename it, or set **Show in list** to **No**. Presets can be restored and custom stations can be deleted.
 - Use **Menu** to leave the editor and discard unsaved changes. Saved edits to the playing station's filters take effect when you retune it or its current batch ends. Deleting the playing station stops it.
 
 ### Tuner controls
@@ -69,8 +69,7 @@ To build an SDL simulator on Linux, use a second build directory and configure i
 ## Verification
 
 - Built the device binary with Arm GNU 13.3.1 and the Rockbox `ipodvideo` linker script. Checked the emitted Rockbox header, target ID 15, plugin API 273, and ARM entry point. The source patch passes `git apply --check` against the release index.
-- Tested all three creation choices in the iPod Video SDL simulator. Checked the names `1940-1960 FM`, `Rap FM`, and `Pop 1990-2007 FM`, a name entered with the Rockbox keyboard, and the tracks queued for each station.
-- In the iPod Video SDL simulator, created a station with a 1962–1975 range, Genre and Composer filters. Verified both year boundaries, filter combinations, decoded audio, restart, visibility, deletion, and editing and restoring the 90s & 00s preset.
+- See the [v1.3.0 verification notes](../docs/verification.md) for Composer filtering, playback, and upgrade checks.
 - Ran the iPod Video SDL simulator with eight synthetic tagged MP3s and captured decoded PCM. The fixture covered missing years and the 1989/1990 and 2009/2010 boundaries. Verified metadata display, fresh shuffle order, artist separation when alternatives remained, pause/resume, track skip and restart, automatic advance, and queue refill.
 - Verified settings across a simulator restart, a Surprise Start that joined an MP3 at 0:15 of 0:18, and continued PCM output after leaving the plugin. Verified launch through Plugins → Applications and the messages for an unavailable database and an era with an inaccessible matching track.
 - Physical iPod behavior remains unverified.
@@ -81,7 +80,7 @@ To build an SDL simulator on Linux, use a second build directory and configure i
 - Repeat history and pending queues reset when the plugin is closed. While Radio is open, Rockbox's Repeat mode is temporarily set to Off. Radio restores the prior mode on exit.
 - Launching a station replaces Rockbox's current playback queue. Saved playlists and music files stay intact. On exit, Rockbox can keep playing the currently loaded batch of up to 24 tracks. Radio's station scheduler runs only while the plugin is open. A new batch may introduce a short gap.
 - Codec support determines whether seeking to a random time works. Missing metadata may produce a filename and placeholder artist or album, and unknown years are excluded from era stations.
-- The index holds about 34,000 tracks on the iPod Video. Larger libraries show a capacity message. Radio stores its settings, station definitions, two working playlists, and a temporary path catalog under `/.rockbox/rocks/apps/rockbox-radio/`.
+- The index holds about 33,600 tracks on the iPod Video build. Larger libraries show a capacity message. Radio stores its settings, station definitions, two working playlists, and a temporary path catalog under `/.rockbox/rocks/apps/rockbox-radio/`.
 
 ## License
 

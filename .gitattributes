@@ -1,0 +1,4 @@
+*.c text eol=lf
+*.inc text eol=lf
+*.patch text eol=lf
+*.rock binary

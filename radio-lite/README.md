@@ -15,8 +15,9 @@ Radio Lite can be installed alongside Rockbox Radio. Its stations, settings, and
 ## Use it
 
 - **Stations** tunes to a preset or a saved station. Choose **Retro tuner** from the main menu to see the animated display on roomier color screens or the compact layout on smaller and monochrome screens. Use your normal Select or Menu action to return to the controls.
-- **Manage Stations → New station** offers **Years**, **Genre**, and **Years + Genre**. Years are inclusive. Use the numeric keyboard to enter a year. A blank side or `0000` leaves that side open.
-- Save to use the suggested name or open **Name** to type one. Edit a saved station to change its filters, add a Composer filter, hide it, or delete it. Presets can be restored.
+- **Manage Stations → New station** opens one editor. Choose any combination of Year, Genre, and Composer filters, with at least one filter for a new station. Year bounds are inclusive. A blank side or `0000` leaves that side open.
+- Pick a **Genre** or **Composer** value from the Database, use **Type a tag…** to enter one, or choose **Any** to clear it. A song must match every filter you set. Composer looks for one complete label in a semicolon-separated value. [Composer tagging guide](../docs/composer-stations.md)
+- Save to use the suggested name or open **Name** to type one. Edit a saved station to change filters, rename it, set **Show in list** to **No**, or delete it. Presets can be restored.
 - **Settings** includes Surprise Start, station recall, full-cycle shuffle, and artist separation. Turn on **Open retro tuner** to open the retro view automatically after tuning.
 
 Radio Lite plays files already on the player. Update the Rockbox Database after retagging files. Tuning replaces the current playback queue. The loaded batch can keep playing after exit, and future batches are queued while the plugin runs.
@@ -41,7 +42,7 @@ Replace `YOUR_ROCKBOX_TARGET` with your player’s Rockbox target. If its build 
 
 ## Verification
 
-The Lite and original source patches apply together in either order. The iPod Video simulator verified filtered station creation, generated names, playback, station recall after restart, and switching between the plain list and retro tuner. Physical-device testing is pending.
+The Lite and original source patches apply together in either order. See the [v1.3.0 verification notes](../docs/verification.md) for the Lite build and simulator checks. Physical-device testing is pending.
 
 ## License
 
