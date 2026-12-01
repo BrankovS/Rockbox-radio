@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.5.0
+
+### Rockbox Radio — iPod Video
+
+- **Settings → Tuner theme** recolors the custom tuner, tuning screen, and clickwheel menus.
+- **Settings → Interface** switches between the original tuner and a native Rockbox list with station selection, playback controls, Now Playing details, and station management.
+
+### Rockbox Radio Lite
+
+- Color players can use the same themes in the optional retro tuner. Standard Rockbox lists use the player’s theme, and monochrome players use their usual tuner display.
+- **Settings → Interface** switches between the standard list and the retro tuner and remembers which view to open at launch.
+
+### Both editions
+
+- Choose Classic Green, Amber Dash, Ice Blue, Neon Plum, or High Contrast. Classic Green is the original look and the default.
+- Pick a custom accent and background tint with Rockbox’s RGB controls. Radio adjusts extreme choices for readability.
+- Theme settings persist independently for each edition and leave existing station and playback settings intact.
+
 ## v1.4.0
 
 ### Rockbox Radio — iPod Video

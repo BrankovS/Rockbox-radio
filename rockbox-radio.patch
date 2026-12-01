@@ -23,10 +23,10 @@ index 8e263b3..301ffbd 100644
  credits.c
 diff --git a/apps/plugins/rockbox_radio.c b/apps/plugins/rockbox_radio.c
 new file mode 100644
-index 0000000..ee251eb
+index 0000000..729bd7c
 --- /dev/null
 +++ b/apps/plugins/rockbox_radio.c
-@@ -0,0 +1,3152 @@
+@@ -0,0 +1,3701 @@
 +/* SPDX-License-Identifier: GPL-2.0-or-later */
 +#include "plugin.h"
 +
@@ -40,28 +40,24 @@ index 0000000..ee251eb
 +#define CUSTOM_STATIONS 8
 +#define TRACK_AVAILABLE (1u << 15)
 +#define MENU_ROWS 8
-+#define HEADER LCD_RGBPACK(12, 21, 20)
-+#define BLACK LCD_RGBPACK(5, 12, 11)
-+#define GREEN LCD_RGBPACK(130, 239, 164)
-+#define AMBER LCD_RGBPACK(255, 184, 86)
-+#define PALE LCD_RGBPACK(223, 240, 217)
-+#define DIM LCD_RGBPACK(121, 159, 145)
-+#define LINE LCD_RGBPACK(39, 76, 61)
 +
 +enum band {
 +    RANDOM_FM, ERA_70, ERA_80, ERA_90, ERA_00, ERA_10, NINETIES,
 +    FIRST_CUSTOM, BAND_COUNT = FIRST_CUSTOM + CUSTOM_STATIONS
 +};
 +enum radio_screen {
-+    RADIO, STATIONS, ERAS, SETTINGS, MANAGE, EDIT, NAME_OPTIONS,
++    RADIO, LIST_PLAYER, STATIONS, ERAS, SETTINGS, MANAGE, EDIT, NAME_OPTIONS,
 +    EDIT_YEAR, CONFIRM_DELETE
 +};
-+enum menu_item { ERA_GROUP = BAND_COUNT, OPEN_SETTINGS, MANAGE_STATIONS, EXIT_RADIO, ADD_STATION, SAVE_TO_STATION };
++enum menu_item {
++    ERA_GROUP = BAND_COUNT, OPEN_SETTINGS, MANAGE_STATIONS, EXIT_RADIO, ADD_STATION, SAVE_TO_STATION,
++    CHOOSE_STATION, PLAY_PAUSE, NOW_PLAYING, SKIP_TRACK, RESTART_TRACK
++};
 +enum edit_item { EDIT_NAME, FROM_YEAR, TO_YEAR, GENRE, COMPOSER, VISIBLE, PREVIEW_STATION, SAVE_STATION, RESET_DELETE, STATION_SOURCE };
 +enum name_option { USE_SUGGESTION, OWN_NAME };
 +enum setting {
 +    SURPRISE, DELAY_MIN, DELAY_MAX, RANDOM_POSITION, REMEMBER, FULL_CYCLE,
-+    DIFFERENT_ARTIST, SAVED_BAND, SAVED_ERA, LIVE_DIAL, SETTING_COUNT
++    DIFFERENT_ARTIST, SAVED_BAND, SAVED_ERA, LIVE_DIAL, STANDARD_UI, SETTING_COUNT, TUNER_THEME
 +};
 +
 +static const char *const era_label[] = {"1970s", "1980s", "1990s", "2000s", "2010s"};
@@ -74,7 +70,7 @@ index 0000000..ee251eb
 +    [LIVE_DIAL] = "Live Dial"
 +};
 +static const char *const queue_files[] = {"queue-a.m3u8", "queue-b.m3u8"};
-+static const uint8_t defaults[] = {1, 0, 8, 0, 1, 1, 1, RANDOM_FM, ERA_90, 0};
++static const uint8_t defaults[] = {1, 0, 8, 0, 1, 1, 1, RANDOM_FM, ERA_90, 0, 0};
 +static uint8_t settings[SETTING_COUNT];
 +
 +struct station {
@@ -126,6 +122,12 @@ index 0000000..ee251eb
 +static bool batch_has_played;
 +static int position;
 +static enum radio_screen screen;
++static struct gui_synclist standard_menu;
++static bool standard_menu_dirty;
++static bool settings_start_standard;
++static bool standard_view;
++static fb_data *system_backdrop;
++static long shown_message_until;
 +static int selected;
 +static int menu_items[BAND_COUNT + 4], menu_count;
 +static int edit_band, year_value, year_place;
@@ -137,6 +139,7 @@ index 0000000..ee251eb
 +static unsigned long elapsed, duration;
 +static int year;
 +static long track_since;
++static void open_player(void);
 +
 +static bool is_era(int band)
 +{
@@ -292,7 +295,7 @@ index 0000000..ee251eb
 +        return;
 +    ssize_t size = rb->read(fd, data, sizeof(data));
 +    rb->close(fd);
-+    if ((size != sizeof(data) && size != sizeof(data) - 1) || rb->memcmp(data, "RBR1", 4))
++    if (size < (ssize_t)sizeof(data) - 2 || rb->memcmp(data, "RBR1", 4))
 +        return;
 +
 +    for (int i = 0; i < size - 4; ++i)
@@ -304,7 +307,7 @@ index 0000000..ee251eb
 +            settings[i] = value;
 +        else if (i == SAVED_ERA && value >= ERA_70 && value <= ERA_10)
 +            settings[i] = value;
-+        else if ((i < SAVED_BAND || i == LIVE_DIAL) && value <= 1)
++        else if ((i < SAVED_BAND || i == LIVE_DIAL || i == STANDARD_UI) && value <= 1)
 +            settings[i] = value;
 +    }
 +    settings[DELAY_MAX] = MAX(settings[DELAY_MAX], settings[DELAY_MIN]);
@@ -321,7 +324,9 @@ index 0000000..ee251eb
 +    int fd = rb->open(CONFIG_PATH ".tmp", O_CREAT | O_TRUNC | O_WRONLY, 0666);
 +    if (fd < 0)
 +        return false;
-+    size_t size = sizeof(data) - !settings[LIVE_DIAL];
++    size_t size = sizeof(data);
++    if (!settings[STANDARD_UI])
++        size -= settings[LIVE_DIAL] ? 1 : 2;
 +    bool ok = rb->write(fd, data, size) == (ssize_t)size;
 +    if (rb->close(fd) < 0)
 +        ok = false;
@@ -338,6 +343,7 @@ index 0000000..ee251eb
 +{
 +    message = text;
 +    message_until = *rb->current_tick + 5 * HZ;
++    standard_menu_dirty = true;
 +}
 +
 +static void restore_repeat(void)
@@ -413,6 +419,235 @@ index 0000000..ee251eb
 +        == SYS_USB_CONNECTED;
 +}
 +
++/* Shared theme_palette: begin */
++enum theme_role {
++    THEME_BACKGROUND, THEME_PANEL, THEME_ACCENT, THEME_HIGHLIGHT,
++    THEME_TEXT, THEME_MUTED, THEME_RULE, THEME_ROLE_COUNT
++};
++
++#ifdef HAVE_LCD_COLOR
++enum theme_id { THEME_CLASSIC, THEME_AMBER, THEME_ICE, THEME_PLUM,
++                THEME_CONTRAST, THEME_CUSTOM, THEME_COUNT };
++
++struct theme_config {
++    uint8_t id;
++    uint8_t accent[3];
++    uint8_t tint[3];
++};
++
++static const struct theme_config classic_theme = {THEME_CLASSIC, {130, 239, 164}, {5, 12, 11}};
++static const char *const theme_names[] = {
++    "Classic Green", "Amber Dash", "Ice Blue", "Neon Plum", "High Contrast", "Custom"
++};
++static const unsigned int theme_palettes[THEME_CUSTOM][THEME_ROLE_COUNT] = {
++    [THEME_CLASSIC] = {
++        LCD_RGBPACK(5, 12, 11), LCD_RGBPACK(12, 21, 20), LCD_RGBPACK(130, 239, 164),
++        LCD_RGBPACK(255, 184, 86), LCD_RGBPACK(223, 240, 217),
++        LCD_RGBPACK(121, 159, 145), LCD_RGBPACK(39, 76, 61),
++    },
++    [THEME_AMBER] = {
++        LCD_RGBPACK(18, 9, 3), LCD_RGBPACK(36, 20, 7), LCD_RGBPACK(255, 188, 80),
++        LCD_RGBPACK(255, 235, 159), LCD_RGBPACK(255, 242, 216),
++        LCD_RGBPACK(199, 157, 107), LCD_RGBPACK(109, 65, 27),
++    },
++    [THEME_ICE] = {
++        LCD_RGBPACK(4, 13, 27), LCD_RGBPACK(12, 28, 47), LCD_RGBPACK(123, 218, 253),
++        LCD_RGBPACK(232, 224, 142), LCD_RGBPACK(229, 244, 255),
++        LCD_RGBPACK(150, 178, 209), LCD_RGBPACK(48, 86, 128),
++    },
++    [THEME_PLUM] = {
++        LCD_RGBPACK(19, 7, 29), LCD_RGBPACK(37, 17, 53), LCD_RGBPACK(241, 150, 229),
++        LCD_RGBPACK(128, 237, 218), LCD_RGBPACK(253, 232, 250),
++        LCD_RGBPACK(191, 157, 207), LCD_RGBPACK(111, 63, 135),
++    },
++    [THEME_CONTRAST] = {
++        LCD_RGBPACK(0, 0, 0), LCD_RGBPACK(24, 24, 24), LCD_RGBPACK(255, 255, 255),
++        LCD_RGBPACK(255, 222, 42), LCD_RGBPACK(255, 255, 255),
++        LCD_RGBPACK(200, 200, 200), LCD_RGBPACK(103, 103, 103),
++    },
++};
++
++static void build_custom_palette(const struct theme_config *config, unsigned int *palette)
++{
++    unsigned int high = MAX(36u, MAX((unsigned int)config->tint[0],
++                                   MAX((unsigned int)config->tint[1], (unsigned int)config->tint[2])));
++    unsigned int r = config->tint[0] * 36u / high;
++    unsigned int g = config->tint[1] * 36u / high;
++    unsigned int b = config->tint[2] * 36u / high;
++    palette[THEME_BACKGROUND] = LCD_RGBPACK(r, g, b);
++    palette[THEME_PANEL] = LCD_RGBPACK(r + 13, g + 13, b + 13);
++    palette[THEME_RULE] = LCD_RGBPACK(r + 52, g + 52, b + 52);
++    palette[THEME_MUTED] = LCD_RGBPACK(158 + r, 158 + g, 158 + b);
++    palette[THEME_TEXT] = LCD_RGBPACK(244, 244, 244);
++    palette[THEME_HIGHLIGHT] = LCD_RGBPACK(255, 217, 134);
++
++    r = config->accent[0];
++    g = config->accent[1];
++    b = config->accent[2];
++    unsigned int lightness = (54 * r + 183 * g + 19 * b) / 256;
++    if (lightness < 190)
++    {
++        /* Blend dark accents toward white so text remains readable. */
++        unsigned int blend = (190 - lightness) * 255 / (255 - lightness);
++        r += (255 - r) * blend / 255;
++        g += (255 - g) * blend / 255;
++        b += (255 - b) * blend / 255;
++    }
++    palette[THEME_ACCENT] = LCD_RGBPACK(r, g, b);
++}
++#endif
++/* Shared theme_palette: end */
++
++/* Shared theme_settings: begin */
++#ifdef HAVE_LCD_COLOR
++#define THEME_PATH RADIO_DIR "/theme"
++
++static struct theme_config tuner_theme;
++static unsigned int custom_palette[THEME_ROLE_COUNT];
++static const unsigned int *palette = theme_palettes[THEME_CLASSIC];
++static int modal_list_event(int action, struct gui_synclist *list);
++
++static unsigned int theme_color(enum theme_role role)
++{
++    return palette[role];
++}
++
++static void apply_theme(const struct theme_config *config)
++{
++    tuner_theme = *config;
++    if (config->id == THEME_CUSTOM)
++    {
++        build_custom_palette(config, custom_palette);
++        palette = custom_palette;
++    }
++    else
++        palette = theme_palettes[config->id];
++}
++
++static void load_theme(void)
++{
++    struct theme_config config = classic_theme;
++    uint8_t record[11];
++    int fd = rb->open(THEME_PATH, O_RDONLY);
++    if (fd >= 0)
++    {
++        ssize_t size = rb->read(fd, record, sizeof(record));
++        rb->close(fd);
++        if (size == sizeof(record) && !rb->memcmp(record, "RBT1", 4) &&
++            record[4] < THEME_COUNT)
++        {
++            config.id = record[4];
++            rb->memcpy(config.accent, record + 5, sizeof(config.accent));
++            rb->memcpy(config.tint, record + 8, sizeof(config.tint));
++        }
++    }
++    apply_theme(&config);
++}
++
++static void save_theme(const struct theme_config *config)
++{
++    uint8_t record[] = {'R', 'B', 'T', '1', config->id,
++                        config->accent[0], config->accent[1], config->accent[2],
++                        config->tint[0], config->tint[1], config->tint[2]};
++    int fd = rb->open(THEME_PATH ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
++    bool ok = false;
++    if (fd >= 0)
++    {
++        ok = rb->write(fd, record, sizeof(record)) == sizeof(record);
++        if (rb->close(fd) < 0)
++            ok = false;
++    }
++    if (ok && rb->rename(THEME_PATH ".tmp", THEME_PATH) == 0)
++        apply_theme(config);
++    else
++    {
++        rb->remove(THEME_PATH ".tmp");
++        notice("Could not save tuner theme");
++    }
++}
++
++static const char *theme_row(int row, void *data, char *buffer, size_t size)
++{
++    (void)buffer;
++    (void)size;
++    return ((const char *const *)data)[row];
++}
++
++static int show_text_list(char *title, const char *const *items, int count, int selection)
++{
++    struct simplelist_info info;
++    rb->simplelist_info_init(&info, title, count, (void *)items);
++    info.selection = selection;
++    info.get_name = theme_row;
++    info.action_callback = modal_list_event;
++    info.hide_theme = true;
++    if (rb->simplelist_show_list(&info))
++    {
++        usb = true;
++        flush_radio(NULL);
++    }
++    return usb ? -1 : info.selection;
++}
++
++static void pick_theme_color(char *title, uint8_t *rgb)
++{
++    unsigned int before = LCD_RGBPACK(rgb[0], rgb[1], rgb[2]);
++    unsigned int color = before;
++    if (rb->set_color(rb->screens[SCREEN_MAIN], title, &color, (unsigned int)-1))
++    {
++        usb = true;
++        flush_radio(NULL);
++    }
++    else if (color != before)
++    {
++        rgb[0] = RGB_UNPACK_RED(color);
++        rgb[1] = RGB_UNPACK_GREEN(color);
++        rgb[2] = RGB_UNPACK_BLUE(color);
++    }
++}
++
++static void edit_custom_theme(struct theme_config *config)
++{
++    enum { PICK_ACCENT, PICK_TINT, APPLY_CUSTOM, RESET_CUSTOM };
++    static const char *const choices[] = {
++        "Accent color", "Background tint", "Apply custom colors", "Reset custom colors"
++    };
++    int row = PICK_ACCENT;
++    while (!usb)
++    {
++        row = show_text_list("Custom colors", choices, ARRAYLEN(choices), row);
++        switch (row)
++        {
++        case PICK_ACCENT: pick_theme_color("Accent color", config->accent); break;
++        case PICK_TINT: pick_theme_color("Background tint", config->tint); break;
++        case APPLY_CUSTOM: config->id = THEME_CUSTOM; save_theme(config); return;
++        case RESET_CUSTOM: *config = classic_theme; break;
++        default: return;
++        }
++    }
++}
++
++static void choose_theme(void)
++{
++    const char *items[THEME_COUNT];
++    for (int i = 0; i < THEME_CUSTOM; ++i)
++        items[i] = theme_names[i];
++    items[THEME_CUSTOM] = "Custom colors…";
++    int row = show_text_list("Tuner theme", items, ARRAYLEN(items), tuner_theme.id);
++    if (row < 0)
++        return;
++    struct theme_config config = tuner_theme;
++    if (row == THEME_CUSTOM)
++        edit_custom_theme(&config);
++    else if (row != tuner_theme.id)
++    {
++        config.id = row;
++        save_theme(&config);
++    }
++}
++#endif
++/* Shared theme_settings: end */
++
 +static void label(int x, int y, unsigned color, const char *str)
 +{
 +    rb->lcd_set_foreground(color);
@@ -421,7 +656,7 @@ index 0000000..ee251eb
 +
 +static void rule(int y)
 +{
-+    rb->lcd_set_foreground(LINE);
++    rb->lcd_set_foreground(theme_color(THEME_RULE));
 +    rb->lcd_hline(16, 303, y);
 +}
 +
@@ -430,35 +665,44 @@ index 0000000..ee251eb
 +    rb->lcd_set_viewport(NULL);
 +    rb->lcd_set_drawmode(DRMODE_SOLID);
 +    rb->lcd_setfont(FONT_SYSFIXED);
-+    rb->lcd_set_background(BLACK);
++    rb->lcd_set_background(theme_color(THEME_BACKGROUND));
 +    rb->lcd_clear_display();
-+    rb->lcd_set_foreground(HEADER);
++    rb->lcd_set_foreground(theme_color(THEME_PANEL));
 +    rb->lcd_fillrect(0, 0, LCD_WIDTH, 31);
-+    label(16, 11, GREEN, "ROCKBOX RADIO");
-+    label(208, 11, DIM, heading);
++    label(16, 11, theme_color(THEME_ACCENT), "ROCKBOX RADIO");
++    label(208, 11, theme_color(THEME_MUTED), heading);
 +    rule(31);
 +    rule(216);
 +}
 +
 +static void draw_tuning(const char *status, unsigned int indexed)
 +{
++    if (settings[STANDARD_UI])
++    {
++        if (indexed)
++            rb->splashf(0, "%s  %u tracks", status, indexed);
++        else
++            rb->splash(0, status);
++        return;
++    }
++
 +    unsigned int phase = (unsigned long)*rb->current_tick / (HZ / 12);
 +    char count[40];
 +    frame("TUNER");
-+    label(24, 63, GREEN, stations[pending].name);
-+    label(24, 110, AMBER, status);
++    label(24, 63, theme_color(THEME_ACCENT), stations[pending].name);
++    label(24, 110, theme_color(THEME_HIGHLIGHT), status);
 +    if (indexed)
 +    {
 +        rb->snprintf(count, sizeof(count), "%u tracks read", indexed);
-+        label(24, 126, PALE, count);
++        label(24, 126, theme_color(THEME_TEXT), count);
 +    }
 +    int marker = phase % 38;
 +    for (int i = 0; i < 38; ++i)
 +    {
-+        rb->lcd_set_foreground(i == marker ? AMBER : i % 5 == 0 ? GREEN : LINE);
++        rb->lcd_set_foreground(i == marker ? theme_color(THEME_HIGHLIGHT) : i % 5 == 0 ? theme_color(THEME_ACCENT) : theme_color(THEME_RULE));
 +        rb->lcd_fillrect(24 + 7 * i, 151, 2, i % 5 == 0 ? 18 : 11);
 +    }
-+    label(16, 224, DIM, "MENU  Cancel");
++    label(16, 224, theme_color(THEME_MUTED), "MENU  Cancel");
 +    rb->lcd_update();
 +}
 +
@@ -1021,6 +1265,13 @@ index 0000000..ee251eb
 +    if (pending < 0)
 +        return BUTTON_NONE;
 +    draw_tuning(status, count);
++    if (settings[STANDARD_UI])
++    {
++        int action = rb->get_action(CONTEXT_LIST, TIMEOUT_NOBLOCK);
++        if (action == SYS_USB_CONNECTED)
++            return action;
++        return action == ACTION_STD_CANCEL || action == ACTION_STD_MENU ? BUTTON_MENU : BUTTON_NONE;
++    }
 +    long button = rb->button_get(false);
 +    return button == BUTTON_MENU || button == SYS_USB_CONNECTED ? button : BUTTON_NONE;
 +}
@@ -1566,6 +1817,7 @@ index 0000000..ee251eb
 +    now_path[0] = '\0';
 +    elapsed = duration = 0;
 +    year = 0;
++    standard_menu_dirty = true;
 +}
 +
 +/* Shared live_dial: begin */
@@ -1799,7 +2051,7 @@ index 0000000..ee251eb
 +
 +static void begin_tune(int band, bool surprise)
 +{
-+    screen = RADIO;
++    open_player();
 +    if (band < 0)
 +    {
 +        notice("Show a station in Manage Stations");
@@ -1883,6 +2135,7 @@ index 0000000..ee251eb
 +        rb->strlcpy(album, tag_or(id3->album, "Unknown album"), sizeof(album));
 +        year = id3->year;
 +        track_since = *rb->current_tick;
++        standard_menu_dirty = true;
 +    }
 +    elapsed = id3->elapsed;
 +    duration = id3->length;
@@ -1958,7 +2211,7 @@ index 0000000..ee251eb
 +    vp.font = FONT_SYSFIXED;
 +    vp.drawmode = DRMODE_SOLID;
 +    vp.fg_pattern = color;
-+    vp.bg_pattern = BLACK;
++    vp.bg_pattern = theme_color(THEME_BACKGROUND);
 +    rb->lcd_set_viewport(&vp);
 +    int width;
 +    rb->lcd_getstringsize(value, &width, NULL);
@@ -1987,61 +2240,61 @@ index 0000000..ee251eb
 +        rb->strlcpy(frequency, band == RANDOM_FM ? "87.9 MHz" : band == NINETIES ?
 +                    "99.9 MHz" : "93.5 MHz", sizeof(frequency));
 +    frame("FM RECEIVER");
-+    rb->lcd_set_foreground(HEADER);
++    rb->lcd_set_foreground(theme_color(THEME_PANEL));
 +    rb->lcd_fillrect(16, 42, 288, 39);
-+    label(24, 48, GREEN, band >= 0 ? stations[band].name : "NO STATION");
++    label(24, 48, theme_color(THEME_ACCENT), band >= 0 ? stations[band].name : "NO STATION");
 +    if (band >= 0)
-+        label(24, 63, DIM, is_era(band) ? "CUSTOM ERA FM" : frequency);
-+    label(238, 48, AMBER, playing ? "ON AIR" : paused ? "PAUSED" :
++        label(24, 63, theme_color(THEME_MUTED), is_era(band) ? "CUSTOM ERA FM" : frequency);
++    label(238, 48, theme_color(THEME_HIGHLIGHT), playing ? "ON AIR" : paused ? "PAUSED" :
 +          active >= 0 ? "LOADING" : "STANDBY");
 +    if (is_era(band))
-+        label(238, 63, DIM, frequency);
++        label(238, 63, theme_color(THEME_MUTED), frequency);
 +
 +    if (message)
 +    {
-+        label(24, 101, AMBER, message);
++        label(24, 101, theme_color(THEME_HIGHLIGHT), message);
 +        if (active < 0)
-+            label(24, 120, DIM, "SELECT to choose a station");
++            label(24, 120, theme_color(THEME_MUTED), "SELECT to choose a station");
 +    }
 +    else if (now_path[0])
 +    {
-+        label(24, 91, DIM, "NOW PLAYING");
-+        draw_track(105, PALE, title);
-+        draw_track(120, GREEN, artist);
-+        draw_track(135, DIM, album);
++        label(24, 91, theme_color(THEME_MUTED), "NOW PLAYING");
++        draw_track(105, theme_color(THEME_TEXT), title);
++        draw_track(120, theme_color(THEME_ACCENT), artist);
++        draw_track(135, theme_color(THEME_MUTED), album);
 +    }
 +    else
 +    {
-+        label(24, 101, DIM, active >= 0 ? "Waiting for audio..." : "SELECT to choose a station");
++        label(24, 101, theme_color(THEME_MUTED), active >= 0 ? "Waiting for audio..." : "SELECT to choose a station");
 +    }
 +
 +    unsigned int phase = (unsigned long)*rb->current_tick / (HZ / 12);
 +    for (int i = 0; i < 24; ++i)
 +    {
 +        int h = playing ? 3 + ((phase * (i % 3 + 1) + i * i) % 12) : 1;
-+        rb->lcd_set_foreground(i % 6 == 5 ? AMBER : playing ? GREEN : LINE);
++        rb->lcd_set_foreground(i % 6 == 5 ? theme_color(THEME_HIGHLIGHT) : playing ? theme_color(THEME_ACCENT) : theme_color(THEME_RULE));
 +        rb->lcd_fillrect(24 + i * 11, 171 - h, 7, h);
 +    }
-+    rb->lcd_set_foreground(LINE);
++    rb->lcd_set_foreground(theme_color(THEME_RULE));
 +    rb->lcd_fillrect(24, 180, 264, 2);
 +    if (duration)
 +    {
 +        char time[52];
 +        unsigned long seconds = elapsed / 1000, total = duration / 1000;
 +        unsigned long part = duration / 264 + 1;
-+        rb->lcd_set_foreground(GREEN);
++        rb->lcd_set_foreground(theme_color(THEME_ACCENT));
 +        rb->lcd_fillrect(24, 180, MIN(264ul, elapsed / part), 2);
 +        rb->snprintf(time, sizeof(time), "%lu:%02lu / %lu:%02lu",
 +                     seconds / 60, seconds % 60, total / 60, total % 60);
-+        label(24, 189, DIM, time);
++        label(24, 189, theme_color(THEME_MUTED), time);
 +        if (year > 0)
 +        {
 +            rb->snprintf(time, sizeof(time), "%d", year);
-+            label(264, 189, DIM, time);
++            label(264, 189, theme_color(THEME_MUTED), time);
 +        }
 +    }
-+    label(16, 205, DIM, "PLAY  Pause / Resume");
-+    label(16, 224, DIM, "<< Restart  >> Next  SELECT Stations  MENU Exit");
++    label(16, 205, theme_color(THEME_MUTED), "PLAY  Pause / Resume");
++    label(16, 224, theme_color(THEME_MUTED), "<< Restart  >> Next  SELECT Stations  MENU Exit");
 +    rb->lcd_update();
 +}
 +
@@ -2144,7 +2397,18 @@ index 0000000..ee251eb
 +{
 +    screen = view;
 +    menu_count = 0;
-+    if (view == STATIONS)
++    standard_menu_dirty = true;
++    if (view == LIST_PLAYER)
++    {
++        const int rows[] = {CHOOSE_STATION, PLAY_PAUSE, NOW_PLAYING, SKIP_TRACK, RESTART_TRACK,
++                            MANAGE_STATIONS, OPEN_SETTINGS};
++        rb->memcpy(menu_items, rows, sizeof(rows));
++        menu_count = ARRAYLEN(rows);
++        if (has_playlist_target())
++            menu_items[menu_count++] = SAVE_TO_STATION;
++        menu_items[menu_count++] = EXIT_RADIO;
++    }
++    else if (view == STATIONS)
 +    {
 +        if (visible_station(RANDOM_FM))
 +            menu_items[menu_count++] = RANDOM_FM;
@@ -2157,11 +2421,14 @@ index 0000000..ee251eb
 +        for (int band = NINETIES; band < BAND_COUNT; ++band)
 +            if (visible_station(band))
 +                menu_items[menu_count++] = band;
-+        menu_items[menu_count++] = OPEN_SETTINGS;
-+        menu_items[menu_count++] = MANAGE_STATIONS;
-+        if (has_playlist_target())
-+            menu_items[menu_count++] = SAVE_TO_STATION;
-+        menu_items[menu_count++] = EXIT_RADIO;
++        if (!settings[STANDARD_UI])
++        {
++            menu_items[menu_count++] = OPEN_SETTINGS;
++            menu_items[menu_count++] = MANAGE_STATIONS;
++            if (has_playlist_target())
++                menu_items[menu_count++] = SAVE_TO_STATION;
++            menu_items[menu_count++] = EXIT_RADIO;
++        }
 +        if (is_era(focus))
 +            focus = ERA_GROUP;
 +    }
@@ -2202,12 +2469,30 @@ index 0000000..ee251eb
 +        for (int i = 0; i < SAVED_BAND; ++i)
 +            menu_items[menu_count++] = i;
 +        if (view == SETTINGS)
++        {
++            settings_start_standard = settings[STANDARD_UI];
 +            menu_items[menu_count++] = LIVE_DIAL;
++            menu_items[menu_count++] = STANDARD_UI;
++            menu_items[menu_count++] = TUNER_THEME;
++        }
 +    }
 +    selected = 0;
 +    for (int i = 0; i < menu_count; ++i)
 +        if (menu_items[i] == focus)
 +            selected = i;
++}
++
++static void open_player(void)
++{
++    if (settings[STANDARD_UI])
++        open_menu(LIST_PLAYER, CHOOSE_STATION);
++    else
++        screen = RADIO;
++}
++
++static const char *interface_label(void)
++{
++    return settings[STANDARD_UI] ? "Standard list" : "Retro tuner";
 +}
 +
 +static const char *menu_text(int item)
@@ -2220,6 +2505,11 @@ index 0000000..ee251eb
 +    case EXIT_RADIO: return "Exit radio";
 +    case ADD_STATION: return "New station";
 +    case SAVE_TO_STATION: return "Save song to station";
++    case CHOOSE_STATION: return "Stations";
++    case PLAY_PAUSE: return "Play / Pause";
++    case NOW_PLAYING: return "Now playing";
++    case SKIP_TRACK: return "Skip track";
++    case RESTART_TRACK: return "Restart track";
 +    default: return stations[item].name;
 +    }
 +}
@@ -2234,8 +2524,8 @@ index 0000000..ee251eb
 +    vp.height = 12;
 +    vp.font = FONT_SYSFIXED;
 +    vp.drawmode = DRMODE_SOLID;
-+    vp.fg_pattern = highlighted ? AMBER : DIM;
-+    vp.bg_pattern = highlighted ? HEADER : BLACK;
++    vp.fg_pattern = highlighted ? theme_color(THEME_HIGHLIGHT) : theme_color(THEME_MUTED);
++    vp.bg_pattern = highlighted ? theme_color(THEME_PANEL) : theme_color(THEME_BACKGROUND);
 +    rb->lcd_set_viewport(&vp);
 +    rb->lcd_putsxy(0, 0, value);
 +    rb->lcd_set_viewport(NULL);
@@ -2257,12 +2547,12 @@ index 0000000..ee251eb
 +        int item = menu_items[i];
 +        int y = 40 + 20 * (i - first);
 +        bool highlighted = i == selected;
-+        unsigned color = highlighted ? AMBER : PALE;
++        unsigned color = highlighted ? theme_color(THEME_HIGHLIGHT) : theme_color(THEME_TEXT);
 +        if (highlighted)
 +        {
-+            rb->lcd_set_foreground(HEADER);
++            rb->lcd_set_foreground(theme_color(THEME_PANEL));
 +            rb->lcd_fillrect(16, y, 288, 18);
-+            rb->lcd_set_foreground(AMBER);
++            rb->lcd_set_foreground(theme_color(THEME_HIGHLIGHT));
 +            rb->lcd_fillrect(16, y, 2, 18);
 +        }
 +
@@ -2271,14 +2561,23 @@ index 0000000..ee251eb
 +        int value_x = 228;
 +        if (screen == SETTINGS)
 +        {
-+            text = setting_label[item];
-+            if (item == DELAY_MIN || item == DELAY_MAX)
++            if (item == TUNER_THEME || item == STANDARD_UI)
 +            {
-+                rb->snprintf(number, sizeof(number), "%u sec", (unsigned)settings[item]);
-+                value = number;
++                text = item == TUNER_THEME ? "Tuner theme" : "Interface";
++                value_x = 160;
++                value = item == TUNER_THEME ? theme_names[tuner_theme.id] : interface_label();
 +            }
 +            else
-+                value = settings[item] ? "ON" : "OFF";
++            {
++                text = setting_label[item];
++                if (item == DELAY_MIN || item == DELAY_MAX)
++                {
++                    rb->snprintf(number, sizeof(number), "%u sec", (unsigned)settings[item]);
++                    value = number;
++                }
++                else
++                    value = settings[item] ? "ON" : "OFF";
++            }
 +        }
 +        else if (screen == EDIT)
 +        {
@@ -2320,23 +2619,132 @@ index 0000000..ee251eb
 +    }
 +    if (screen == NAME_OPTIONS)
 +    {
-+        label(26, 101, DIM, "Suggested name");
-+        label(26, 116, GREEN, suggestion);
++        label(26, 101, theme_color(THEME_MUTED), "Suggested name");
++        label(26, 116, theme_color(THEME_ACCENT), suggestion);
 +    }
 +    if (menu_count > MENU_ROWS)
 +    {
 +        int height = 158 * MENU_ROWS / menu_count;
 +        int offset = (158 - height) * first / (menu_count - MENU_ROWS);
-+        rb->lcd_set_foreground(LINE);
++        rb->lcd_set_foreground(theme_color(THEME_RULE));
 +        rb->lcd_fillrect(307, 40, 2, 158);
-+        rb->lcd_set_foreground(DIM);
++        rb->lcd_set_foreground(theme_color(THEME_MUTED));
 +        rb->lcd_fillrect(307, 40 + offset, 2, height);
 +    }
 +    if (message)
-+        label(16, 204, AMBER, message);
-+    label(16, 224, DIM, screen == SETTINGS ? "WHEEL Move   << / >> Adjust   MENU Back" :
++        label(16, 204, theme_color(THEME_HIGHLIGHT), message);
++    label(16, 224, theme_color(THEME_MUTED), screen == SETTINGS ? "WHEEL Move   << / >> Adjust   MENU Back" :
 +                                            "WHEEL Move   SELECT Choose   MENU Back");
 +    rb->lcd_update();
++}
++
++static const char *standard_row(int row, void *data, char *line, size_t size)
++{
++    (void)data;
++    int item = menu_items[row];
++    if (screen == SETTINGS)
++    {
++        if (item == STANDARD_UI || item == TUNER_THEME)
++            rb->snprintf(line, size, "%s: %s", item == STANDARD_UI ? "Interface" : "Tuner theme",
++                         item == STANDARD_UI ? interface_label() : theme_names[tuner_theme.id]);
++        else if (item == DELAY_MIN || item == DELAY_MAX)
++            rb->snprintf(line, size, "%s: %u s", setting_label[item], (unsigned)settings[item]);
++        else
++            rb->snprintf(line, size, "%s: %s", setting_label[item], settings[item] ? "On" : "Off");
++        return line;
++    }
++    if (screen == EDIT)
++    {
++        const char *name = item <= VISIBLE ? edit_label[item] : "Source";
++        const char *value = "Any";
++        char number[16], suggestion[STATION_NAME_SIZE];
++        switch (item)
++        {
++        case EDIT_NAME:
++            suggest_name(suggestion);
++            value = draft.name[0] ? draft.name : has_filters(&draft) ? suggestion : "Automatic";
++            break;
++        case FROM_YEAR:
++        case TO_YEAR:
++        {
++            unsigned bound = item == FROM_YEAR ? draft.from : draft.to;
++            if (bound)
++            {
++                rb->snprintf(number, sizeof(number), "%u", bound);
++                value = number;
++            }
++            break;
++        }
++        case GENRE: value = draft.genre[0] ? draft.genre : "Any"; break;
++        case COMPOSER: value = draft.composer[0] ? draft.composer : "Any"; break;
++        case VISIBLE: value = draft.visible ? "Yes" : "No"; break;
++        case STATION_SOURCE: value = source_label(); break;
++        case PREVIEW_STATION: return "Preview station";
++        case SAVE_STATION: return "Save station";
++        case RESET_DELETE: return edit_band < FIRST_CUSTOM ? "Restore preset defaults" : "Delete station";
++        }
++        rb->snprintf(line, size, "%s: %s", name, value);
++        return line;
++    }
++    if (screen == NAME_OPTIONS)
++        return item == USE_SUGGESTION ? "Use suggestion" : "Enter my own";
++    if (screen == LIST_PLAYER && item == NOW_PLAYING && now_path[0])
++    {
++        rb->snprintf(line, size, "Now playing: %s", title);
++        return line;
++    }
++    if (screen == MANAGE && item < BAND_COUNT && !stations[item].visible)
++    {
++        rb->snprintf(line, size, "%s (hidden)", stations[item].name);
++        return line;
++    }
++    return menu_text(item);
++}
++
++static void draw_standard_menu(void)
++{
++    if (message && shown_message_until != message_until)
++    {
++        shown_message_until = message_until;
++        rb->splash(HZ, message);
++    }
++    const char *heading;
++    switch (screen)
++    {
++    case LIST_PLAYER: heading = active >= 0 ? stations[active].name : "Rockbox Radio"; break;
++    case SETTINGS: heading = "Settings"; break;
++    case MANAGE: heading = "Manage Stations"; break;
++    case EDIT: heading = stations[edit_band].name[0] ? "Edit station" : "New station"; break;
++    case NAME_OPTIONS: heading = "Station name"; break;
++    case ERAS: heading = "Custom Era FM"; break;
++    default: heading = "Stations"; break;
++    }
++    rb->gui_synclist_init(&standard_menu, standard_row, NULL, false, 1, NULL);
++    rb->gui_synclist_set_title(&standard_menu, heading, Icon_NOICON);
++    rb->gui_synclist_set_nb_items(&standard_menu, menu_count);
++    rb->gui_synclist_select_item(&standard_menu, selected);
++    rb->gui_synclist_draw(&standard_menu);
++    standard_menu_dirty = false;
++}
++
++static void use_standard_view(bool enabled)
++{
++    if (enabled == standard_view)
++        return;
++    standard_view = enabled;
++    if (enabled)
++    {
++        rb->lcd_set_backdrop(system_backdrop);
++        FOR_NB_SCREENS(i)
++            rb->viewportmanager_theme_enable(i, true, NULL);
++        standard_menu_dirty = true;
++    }
++    else
++    {
++        FOR_NB_SCREENS(i)
++            rb->viewportmanager_theme_undo(i, false);
++        rb->lcd_set_backdrop(NULL);
++    }
 +}
 +
 +static void draw_editor_prompt(void)
@@ -2354,21 +2762,21 @@ index 0000000..ee251eb
 +            bool highlighted = i == year_place;
 +            if (highlighted)
 +            {
-+                rb->lcd_set_foreground(HEADER);
++                rb->lcd_set_foreground(theme_color(THEME_PANEL));
 +                rb->lcd_fillrect(x - 9, 94, 24, 24);
 +            }
-+            label(x, 101, highlighted ? AMBER : PALE, digit);
++            label(x, 101, highlighted ? theme_color(THEME_HIGHLIGHT) : theme_color(THEME_TEXT), digit);
 +        }
-+        label(24, 137, DIM, "0000 means no year limit");
-+        label(16, 205, DIM, "WHEEL Change digit    << / >> Move");
-+        label(16, 224, DIM, "SELECT Set year      MENU Cancel");
++        label(24, 137, theme_color(THEME_MUTED), "0000 means no year limit");
++        label(16, 205, theme_color(THEME_MUTED), "WHEEL Change digit    << / >> Move");
++        label(16, 224, theme_color(THEME_MUTED), "SELECT Set year      MENU Cancel");
 +    }
 +    else
 +    {
 +        frame("DELETE STATION");
-+        label(24, 74, AMBER, stations[edit_band].name);
-+        label(24, 100, PALE, "Delete this station?");
-+        label(16, 224, DIM, "SELECT Delete        MENU Cancel");
++        label(24, 74, theme_color(THEME_HIGHLIGHT), stations[edit_band].name);
++        label(24, 100, theme_color(THEME_TEXT), "Delete this station?");
++        label(16, 224, theme_color(THEME_MUTED), "SELECT Delete        MENU Cancel");
 +    }
 +    rb->lcd_update();
 +}
@@ -2442,7 +2850,7 @@ index 0000000..ee251eb
 +    return picker_label(picker->items[item - 2]);
 +}
 +
-+static int tag_picker_event(int action, struct gui_synclist *list)
++static int modal_list_event(int action, struct gui_synclist *list)
 +{
 +    (void)list;
 +    if (action == ACTION_STD_MENU)
@@ -2563,7 +2971,7 @@ index 0000000..ee251eb
 +    rb->simplelist_info_init(&info, tag == tag_genre ? "Genre" : "Composer", picker.count + 2, &picker);
 +    info.selection = focus;
 +    info.get_name = tag_choice;
-+    info.action_callback = tag_picker_event;
++    info.action_callback = modal_list_event;
 +    info.hide_theme = true;
 +    if (rb->simplelist_show_list(&info))
 +    {
@@ -2703,7 +3111,7 @@ index 0000000..ee251eb
 +    struct simplelist_info info;
 +    rb->simplelist_info_init(&info, "Station preview", preview.samples + 1, &preview);
 +    info.get_name = preview_row;
-+    info.action_callback = tag_picker_event;
++    info.action_callback = modal_list_event;
 +    info.hide_theme = true;
 +    if (rb->simplelist_show_list(&info))
 +    {
@@ -2729,7 +3137,7 @@ index 0000000..ee251eb
 +    rb->simplelist_info_init(&info, "Station source", 3, NULL);
 +    info.selection = !draft.playlist[0] ? 0 : draft.playlist[0] == '@' ? 2 : 1;
 +    info.get_name = playlist_option;
-+    info.action_callback = tag_picker_event;
++    info.action_callback = modal_list_event;
 +    info.hide_theme = true;
 +    if (rb->simplelist_show_list(&info))
 +    {
@@ -2847,7 +3255,7 @@ index 0000000..ee251eb
 +    struct simplelist_info info;
 +    rb->simplelist_info_init(&info, "Save song to station", count, bands);
 +    info.get_name = playlist_target;
-+    info.action_callback = tag_picker_event;
++    info.action_callback = modal_list_event;
 +    info.hide_theme = true;
 +    if (rb->simplelist_show_list(&info))
 +    {
@@ -2930,6 +3338,31 @@ index 0000000..ee251eb
 +    notice(deleting ? "Station deleted" : "Station saved");
 +}
 +
++/* Shared year_editor: begin */
++static void edit_year_keyboard(int item)
++{
++    static unsigned short digits[] = {5, '0', '1', '2', '3', '4', 5, '5', '6', '7', '8', '9', 0xFEFF};
++    uint16_t *bound = item == FROM_YEAR ? &draft.from : &draft.to;
++    char text[5] = "";
++    if (*bound)
++        rb->snprintf(text, sizeof(text), "%u", (unsigned)*bound);
++    if (rb->kbd_input(text, sizeof(text), digits) != 0)
++        return;
++
++    unsigned value = 0;
++    for (const char *p = text; *p; ++p)
++    {
++        if (*p < '0' || *p > '9')
++        {
++            notice("Enter a four-digit year or leave it empty");
++            return;
++        }
++        value = value * 10 + (*p - '0');
++    }
++    *bound = value;
++}
++/* Shared year_editor: end */
++
 +static void edit_action(int item)
 +{
 +    switch (item)
@@ -2940,6 +3373,11 @@ index 0000000..ee251eb
 +        break;
 +    case FROM_YEAR:
 +    case TO_YEAR:
++        if (settings[STANDARD_UI])
++        {
++            edit_year_keyboard(item);
++            break;
++        }
 +        year_value = item == FROM_YEAR ? draft.from : draft.to;
 +        year_place = 0;
 +        screen = EDIT_YEAR;
@@ -2956,6 +3394,12 @@ index 0000000..ee251eb
 +            default_station(edit_band, &draft);
 +            notice("Select Save station to restore this preset");
 +        }
++        else if (settings[STANDARD_UI])
++        {
++            const char *const choices[] = {"Cancel", "Delete station"};
++            if (show_text_list("Delete station?", choices, ARRAYLEN(choices), 0) == 1)
++                finish_station_edit(true);
++        }
 +        else
 +            screen = CONFIRM_DELETE;
 +        break;
@@ -2967,7 +3411,19 @@ index 0000000..ee251eb
 +    int index = menu_items[selected];
 +    if (index == DELAY_MIN || index == DELAY_MAX)
 +    {
-+        settings[index] = MIN(MAX((int)settings[index] + delta, 0), MAX_DELAY);
++        int value = settings[index];
++        if (settings[STANDARD_UI])
++        {
++            if (rb->set_int(setting_label[index], "s", UNIT_SEC, &value, NULL, 1, 0, MAX_DELAY, NULL))
++            {
++                usb = true;
++                flush_radio(NULL);
++                return;
++            }
++        }
++        else
++            value = MIN(MAX(value + delta, 0), MAX_DELAY);
++        settings[index] = value;
 +        if (settings[DELAY_MIN] > settings[DELAY_MAX])
 +            settings[index == DELAY_MIN ? DELAY_MAX : DELAY_MIN] = settings[index];
 +    }
@@ -2978,6 +3434,63 @@ index 0000000..ee251eb
 +            stop_live_dial();
 +    }
 +    dirty = true;
++}
++
++static void play_pause(void)
++{
++    if (active < 0)
++        begin_tune(preferred_station(), false);
++    else if (rb->audio_status() & AUDIO_STATUS_PAUSE)
++        rb->audio_resume();
++    else
++        rb->audio_pause();
++}
++
++static void skip_track(void)
++{
++    if (active < 0)
++        return;
++    if (position + 1 < queues[active].length)
++        start_at(position + 1, 0);
++    else
++        advance_batch();
++}
++
++static void show_now_playing(void)
++{
++    if (!now_path[0])
++    {
++        notice("No radio track is playing");
++        return;
++    }
++    char track_year[24], time[40];
++    unsigned long seconds = elapsed / 1000, total = duration / 1000;
++    rb->snprintf(time, sizeof(time), "%lu:%02lu / %lu:%02lu", seconds / 60,
++                 seconds % 60, total / 60, total % 60);
++    rb->snprintf(track_year, sizeof(track_year), "Year: %d", year);
++    const char *const rows[] = {title, artist, album, time, track_year};
++    show_text_list("Now playing", rows, ARRAYLEN(rows) - (year <= 0), 0);
++}
++
++static bool list_player_action(int item)
++{
++    switch (item)
++    {
++    case CHOOSE_STATION:
++        open_menu(STATIONS, active >= 0 ? active : preferred_station());
++        if (!menu_count)
++            notice("Show a station in Manage Stations");
++        break;
++    case PLAY_PAUSE: play_pause(); break;
++    case NOW_PLAYING: show_now_playing(); break;
++    case SKIP_TRACK: skip_track(); break;
++    case RESTART_TRACK: restart_track(); break;
++    case MANAGE_STATIONS: open_menu(MANAGE, ADD_STATION); break;
++    case OPEN_SETTINGS: open_menu(SETTINGS, 0); break;
++    case SAVE_TO_STATION: save_song_to_station(); break;
++    case EXIT_RADIO: return false;
++    }
++    return true;
 +}
 +
 +static bool input(long button)
@@ -2999,24 +3512,13 @@ index 0000000..ee251eb
 +            message = NULL;
 +            break;
 +        case BUTTON_PLAY:
-+            if (active < 0)
-+                begin_tune(preferred_station(), false);
-+            else if (rb->audio_status() & AUDIO_STATUS_PAUSE)
-+                rb->audio_resume();
-+            else
-+                rb->audio_pause();
++            play_pause();
 +            break;
 +        case BUTTON_LEFT:
 +            restart_track();
 +            break;
 +        case BUTTON_RIGHT:
-+            if (active >= 0)
-+            {
-+                if (position + 1 < queues[active].length)
-+                    start_at(position + 1, 0);
-+                else
-+                    advance_batch();
-+            }
++            skip_track();
 +            break;
 +        }
 +        return true;
@@ -3058,36 +3560,51 @@ index 0000000..ee251eb
 +        return true;
 +    }
 +
-+    if (key == BUTTON_SCROLL_FWD)
++    if (key == BUTTON_SCROLL_FWD && menu_count)
 +        selected = (selected + 1) % menu_count;
-+    else if (key == BUTTON_SCROLL_BACK)
++    else if (key == BUTTON_SCROLL_BACK && menu_count)
 +        selected = (selected + menu_count - 1) % menu_count;
 +    else if (button == BUTTON_MENU)
 +    {
 +        message = NULL;
-+        if (screen == SETTINGS)
++        if (screen == LIST_PLAYER)
++            return false;
++        else if (screen == SETTINGS)
 +        {
 +            if (!save_settings())
 +                notice("Could not save radio settings");
-+            open_menu(STATIONS, OPEN_SETTINGS);
++            if (settings[STANDARD_UI] || settings_start_standard)
++                open_player();
++            else
++                open_menu(STATIONS, OPEN_SETTINGS);
 +        }
 +        else if (screen == ERAS)
 +            open_menu(STATIONS, ERA_GROUP);
 +        else if (screen == MANAGE)
-+            open_menu(STATIONS, MANAGE_STATIONS);
++            open_menu(settings[STANDARD_UI] ? LIST_PLAYER : STATIONS, MANAGE_STATIONS);
 +        else if (screen == NAME_OPTIONS)
 +            open_menu(EDIT, EDIT_NAME);
 +        else if (screen == EDIT)
 +            open_menu(MANAGE, stations[edit_band].name[0] ? edit_band : ADD_STATION);
 +        else
-+            screen = RADIO;
++            open_player();
 +    }
 +    else if (screen == SETTINGS && (button == BUTTON_SELECT ||
 +             key == BUTTON_LEFT || key == BUTTON_RIGHT))
-+        change_setting(key == BUTTON_LEFT ? -1 : 1);
-+    else if (button == BUTTON_SELECT)
 +    {
-+        if (screen == MANAGE)
++        if (item == TUNER_THEME)
++        {
++            if (button == BUTTON_SELECT)
++                choose_theme();
++        }
++        else
++            change_setting(key == BUTTON_LEFT ? -1 : 1);
++    }
++    else if (button == BUTTON_SELECT && menu_count)
++    {
++        if (screen == LIST_PLAYER)
++            return list_player_action(item);
++        else if (screen == MANAGE)
 +            edit_station(item);
 +        else if (screen == EDIT)
 +            edit_action(item);
@@ -3106,6 +3623,20 @@ index 0000000..ee251eb
 +        else if (item == EXIT_RADIO)
 +            return false;
 +    }
++    return true;
++}
++
++static bool standard_input(int action)
++{
++    if (action == ACTION_STD_CANCEL || action == ACTION_STD_MENU)
++        return input(BUTTON_MENU);
++    if (action == ACTION_STD_OK)
++    {
++        standard_menu_dirty = true;
++        return input(BUTTON_SELECT);
++    }
++    if (pending < 0 && rb->gui_synclist_do_button(&standard_menu, &action))
++        selected = rb->gui_synclist_get_sel_pos(&standard_menu);
 +    return true;
 +}
 +
@@ -3131,8 +3662,14 @@ index 0000000..ee251eb
 +    rb->mkdir(PLUGIN_APPS_DATA_DIR);
 +    rb->mkdir(RADIO_DIR);
 +    load_settings();
++#ifdef HAVE_LCD_COLOR
++    load_theme();
++#endif
 +    load_stations();
-+    rb->lcd_set_backdrop(NULL);
++    system_backdrop = rb->lcd_get_backdrop();
++    if (!settings[STANDARD_UI])
++        rb->lcd_set_backdrop(NULL);
++    open_player();
 +
 +    int station = preferred_station();
 +    if (settings[SURPRISE] && station >= 0)
@@ -3141,21 +3678,31 @@ index 0000000..ee251eb
 +    while (!usb)
 +    {
 +        poll_audio();
++        bool native_list = settings[STANDARD_UI];
++        use_standard_view(native_list);
 +        if (message && TIME_AFTER(*rb->current_tick, message_until))
 +            message = NULL;
 +
 +        if (pending >= 0)
 +            tune();
-+        else if (screen == RADIO)
-+            draw_radio();
-+        else if (screen == EDIT_YEAR || screen == CONFIRM_DELETE)
-+            draw_editor_prompt();
-+        else
-+            draw_menu();
 +        if (usb)
 +            break;
++        if (pending < 0)
++        {
++            if (native_list)
++            {
++                if (standard_menu_dirty)
++                    draw_standard_menu();
++            }
++            else if (screen == RADIO)
++                draw_radio();
++            else if (screen == EDIT_YEAR || screen == CONFIRM_DELETE)
++                draw_editor_prompt();
++            else
++                draw_menu();
++        }
 +
-+        long button = rb->button_get_w_tmo(HZ / 12);
++        long button = native_list ? rb->get_action(CONTEXT_LIST, HZ / 12) : rb->button_get_w_tmo(HZ / 12);
 +        if (button == SYS_USB_CONNECTED)
 +            handle_usb(button);
 +        else if (button == SYS_POWEROFF || button == SYS_REBOOT)
@@ -3164,9 +3711,9 @@ index 0000000..ee251eb
 +            if (rb->default_event_handler(button) == button)
 +                break;
 +        }
-+        else if (button & SYS_EVENT)
++        else if (IS_SYSEVENT(button))
 +            rb->default_event_handler(button);
-+        else if (!input(button))
++        else if (!(native_list ? standard_input(button) : input(button)))
 +            break;
 +    }
 +
@@ -3177,5 +3724,7 @@ index 0000000..ee251eb
 +        discard_playlist_indexes();
 +    if (!usb && !save_settings())
 +        rb->splash(HZ, "Could not save radio settings");
++    use_standard_view(false);
++    rb->lcd_set_backdrop(system_backdrop);
 +    return usb ? PLUGIN_USB_CONNECTED : PLUGIN_OK;
 +}

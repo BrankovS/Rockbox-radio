@@ -1,5 +1,234 @@
 /* Edit the shared sections here, then run tools/sync-station-code.py. */
 
+/* Shared theme_palette: begin */
+enum theme_role {
+    THEME_BACKGROUND, THEME_PANEL, THEME_ACCENT, THEME_HIGHLIGHT,
+    THEME_TEXT, THEME_MUTED, THEME_RULE, THEME_ROLE_COUNT
+};
+
+#ifdef HAVE_LCD_COLOR
+enum theme_id { THEME_CLASSIC, THEME_AMBER, THEME_ICE, THEME_PLUM,
+                THEME_CONTRAST, THEME_CUSTOM, THEME_COUNT };
+
+struct theme_config {
+    uint8_t id;
+    uint8_t accent[3];
+    uint8_t tint[3];
+};
+
+static const struct theme_config classic_theme = {THEME_CLASSIC, {130, 239, 164}, {5, 12, 11}};
+static const char *const theme_names[] = {
+    "Classic Green", "Amber Dash", "Ice Blue", "Neon Plum", "High Contrast", "Custom"
+};
+static const unsigned int theme_palettes[THEME_CUSTOM][THEME_ROLE_COUNT] = {
+    [THEME_CLASSIC] = {
+        LCD_RGBPACK(5, 12, 11), LCD_RGBPACK(12, 21, 20), LCD_RGBPACK(130, 239, 164),
+        LCD_RGBPACK(255, 184, 86), LCD_RGBPACK(223, 240, 217),
+        LCD_RGBPACK(121, 159, 145), LCD_RGBPACK(39, 76, 61),
+    },
+    [THEME_AMBER] = {
+        LCD_RGBPACK(18, 9, 3), LCD_RGBPACK(36, 20, 7), LCD_RGBPACK(255, 188, 80),
+        LCD_RGBPACK(255, 235, 159), LCD_RGBPACK(255, 242, 216),
+        LCD_RGBPACK(199, 157, 107), LCD_RGBPACK(109, 65, 27),
+    },
+    [THEME_ICE] = {
+        LCD_RGBPACK(4, 13, 27), LCD_RGBPACK(12, 28, 47), LCD_RGBPACK(123, 218, 253),
+        LCD_RGBPACK(232, 224, 142), LCD_RGBPACK(229, 244, 255),
+        LCD_RGBPACK(150, 178, 209), LCD_RGBPACK(48, 86, 128),
+    },
+    [THEME_PLUM] = {
+        LCD_RGBPACK(19, 7, 29), LCD_RGBPACK(37, 17, 53), LCD_RGBPACK(241, 150, 229),
+        LCD_RGBPACK(128, 237, 218), LCD_RGBPACK(253, 232, 250),
+        LCD_RGBPACK(191, 157, 207), LCD_RGBPACK(111, 63, 135),
+    },
+    [THEME_CONTRAST] = {
+        LCD_RGBPACK(0, 0, 0), LCD_RGBPACK(24, 24, 24), LCD_RGBPACK(255, 255, 255),
+        LCD_RGBPACK(255, 222, 42), LCD_RGBPACK(255, 255, 255),
+        LCD_RGBPACK(200, 200, 200), LCD_RGBPACK(103, 103, 103),
+    },
+};
+
+static void build_custom_palette(const struct theme_config *config, unsigned int *palette)
+{
+    unsigned int high = MAX(36u, MAX((unsigned int)config->tint[0],
+                                   MAX((unsigned int)config->tint[1], (unsigned int)config->tint[2])));
+    unsigned int r = config->tint[0] * 36u / high;
+    unsigned int g = config->tint[1] * 36u / high;
+    unsigned int b = config->tint[2] * 36u / high;
+    palette[THEME_BACKGROUND] = LCD_RGBPACK(r, g, b);
+    palette[THEME_PANEL] = LCD_RGBPACK(r + 13, g + 13, b + 13);
+    palette[THEME_RULE] = LCD_RGBPACK(r + 52, g + 52, b + 52);
+    palette[THEME_MUTED] = LCD_RGBPACK(158 + r, 158 + g, 158 + b);
+    palette[THEME_TEXT] = LCD_RGBPACK(244, 244, 244);
+    palette[THEME_HIGHLIGHT] = LCD_RGBPACK(255, 217, 134);
+
+    r = config->accent[0];
+    g = config->accent[1];
+    b = config->accent[2];
+    unsigned int lightness = (54 * r + 183 * g + 19 * b) / 256;
+    if (lightness < 190)
+    {
+        /* Blend dark accents toward white so text remains readable. */
+        unsigned int blend = (190 - lightness) * 255 / (255 - lightness);
+        r += (255 - r) * blend / 255;
+        g += (255 - g) * blend / 255;
+        b += (255 - b) * blend / 255;
+    }
+    palette[THEME_ACCENT] = LCD_RGBPACK(r, g, b);
+}
+#endif
+/* Shared theme_palette: end */
+
+/* Shared theme_settings: begin */
+#ifdef HAVE_LCD_COLOR
+#define THEME_PATH RADIO_DIR "/theme"
+
+static struct theme_config tuner_theme;
+static unsigned int custom_palette[THEME_ROLE_COUNT];
+static const unsigned int *palette = theme_palettes[THEME_CLASSIC];
+static int modal_list_event(int action, struct gui_synclist *list);
+
+static unsigned int theme_color(enum theme_role role)
+{
+    return palette[role];
+}
+
+static void apply_theme(const struct theme_config *config)
+{
+    tuner_theme = *config;
+    if (config->id == THEME_CUSTOM)
+    {
+        build_custom_palette(config, custom_palette);
+        palette = custom_palette;
+    }
+    else
+        palette = theme_palettes[config->id];
+}
+
+static void load_theme(void)
+{
+    struct theme_config config = classic_theme;
+    uint8_t record[11];
+    int fd = rb->open(THEME_PATH, O_RDONLY);
+    if (fd >= 0)
+    {
+        ssize_t size = rb->read(fd, record, sizeof(record));
+        rb->close(fd);
+        if (size == sizeof(record) && !rb->memcmp(record, "RBT1", 4) &&
+            record[4] < THEME_COUNT)
+        {
+            config.id = record[4];
+            rb->memcpy(config.accent, record + 5, sizeof(config.accent));
+            rb->memcpy(config.tint, record + 8, sizeof(config.tint));
+        }
+    }
+    apply_theme(&config);
+}
+
+static void save_theme(const struct theme_config *config)
+{
+    uint8_t record[] = {'R', 'B', 'T', '1', config->id,
+                        config->accent[0], config->accent[1], config->accent[2],
+                        config->tint[0], config->tint[1], config->tint[2]};
+    int fd = rb->open(THEME_PATH ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    bool ok = false;
+    if (fd >= 0)
+    {
+        ok = rb->write(fd, record, sizeof(record)) == sizeof(record);
+        if (rb->close(fd) < 0)
+            ok = false;
+    }
+    if (ok && rb->rename(THEME_PATH ".tmp", THEME_PATH) == 0)
+        apply_theme(config);
+    else
+    {
+        rb->remove(THEME_PATH ".tmp");
+        notice("Could not save tuner theme");
+    }
+}
+
+static const char *theme_row(int row, void *data, char *buffer, size_t size)
+{
+    (void)buffer;
+    (void)size;
+    return ((const char *const *)data)[row];
+}
+
+static int show_text_list(char *title, const char *const *items, int count, int selection)
+{
+    struct simplelist_info info;
+    rb->simplelist_info_init(&info, title, count, (void *)items);
+    info.selection = selection;
+    info.get_name = theme_row;
+    info.action_callback = modal_list_event;
+    info.hide_theme = true;
+    if (rb->simplelist_show_list(&info))
+    {
+        usb = true;
+        flush_radio(NULL);
+    }
+    return usb ? -1 : info.selection;
+}
+
+static void pick_theme_color(char *title, uint8_t *rgb)
+{
+    unsigned int before = LCD_RGBPACK(rgb[0], rgb[1], rgb[2]);
+    unsigned int color = before;
+    if (rb->set_color(rb->screens[SCREEN_MAIN], title, &color, (unsigned int)-1))
+    {
+        usb = true;
+        flush_radio(NULL);
+    }
+    else if (color != before)
+    {
+        rgb[0] = RGB_UNPACK_RED(color);
+        rgb[1] = RGB_UNPACK_GREEN(color);
+        rgb[2] = RGB_UNPACK_BLUE(color);
+    }
+}
+
+static void edit_custom_theme(struct theme_config *config)
+{
+    enum { PICK_ACCENT, PICK_TINT, APPLY_CUSTOM, RESET_CUSTOM };
+    static const char *const choices[] = {
+        "Accent color", "Background tint", "Apply custom colors", "Reset custom colors"
+    };
+    int row = PICK_ACCENT;
+    while (!usb)
+    {
+        row = show_text_list("Custom colors", choices, ARRAYLEN(choices), row);
+        switch (row)
+        {
+        case PICK_ACCENT: pick_theme_color("Accent color", config->accent); break;
+        case PICK_TINT: pick_theme_color("Background tint", config->tint); break;
+        case APPLY_CUSTOM: config->id = THEME_CUSTOM; save_theme(config); return;
+        case RESET_CUSTOM: *config = classic_theme; break;
+        default: return;
+        }
+    }
+}
+
+static void choose_theme(void)
+{
+    const char *items[THEME_COUNT];
+    for (int i = 0; i < THEME_CUSTOM; ++i)
+        items[i] = theme_names[i];
+    items[THEME_CUSTOM] = "Custom colors…";
+    int row = show_text_list("Tuner theme", items, ARRAYLEN(items), tuner_theme.id);
+    if (row < 0)
+        return;
+    struct theme_config config = tuner_theme;
+    if (row == THEME_CUSTOM)
+        edit_custom_theme(&config);
+    else if (row != tuner_theme.id)
+    {
+        config.id = row;
+        save_theme(&config);
+    }
+}
+#endif
+/* Shared theme_settings: end */
+
 /* Shared playlist_storage: begin */
 #define PLAYLIST_TEMP RADIO_DIR "/playlist-index.tmp"
 #define ARTIST_UNREAD TRACK_AVAILABLE
@@ -1090,7 +1319,7 @@ static void preview_station(void)
     struct simplelist_info info;
     rb->simplelist_info_init(&info, "Station preview", preview.samples + 1, &preview);
     info.get_name = preview_row;
-    info.action_callback = tag_picker_event;
+    info.action_callback = modal_list_event;
     info.hide_theme = true;
     if (rb->simplelist_show_list(&info))
     {
@@ -1116,7 +1345,7 @@ static void edit_source(void)
     rb->simplelist_info_init(&info, "Station source", 3, NULL);
     info.selection = !draft.playlist[0] ? 0 : draft.playlist[0] == '@' ? 2 : 1;
     info.get_name = playlist_option;
-    info.action_callback = tag_picker_event;
+    info.action_callback = modal_list_event;
     info.hide_theme = true;
     if (rb->simplelist_show_list(&info))
     {
@@ -1234,7 +1463,7 @@ static void save_song_to_station(void)
     struct simplelist_info info;
     rb->simplelist_info_init(&info, "Save song to station", count, bands);
     info.get_name = playlist_target;
-    info.action_callback = tag_picker_event;
+    info.action_callback = modal_list_event;
     info.hide_theme = true;
     if (rb->simplelist_show_list(&info))
     {
@@ -1270,7 +1499,7 @@ static const char *tag_choice(int item, void *data, char *buffer, size_t size)
     return picker_label(picker->items[item - 2]);
 }
 
-static int tag_picker_event(int action, struct gui_synclist *list)
+static int modal_list_event(int action, struct gui_synclist *list)
 {
     (void)list;
     if (action == ACTION_STD_MENU)
@@ -1391,7 +1620,7 @@ static void edit_tag(int tag, char *value)
     rb->simplelist_info_init(&info, tag == tag_genre ? "Genre" : "Composer", picker.count + 2, &picker);
     info.selection = focus;
     info.get_name = tag_choice;
-    info.action_callback = tag_picker_event;
+    info.action_callback = modal_list_event;
     info.hide_theme = true;
     if (rb->simplelist_show_list(&info))
     {
@@ -1420,3 +1649,28 @@ static void edit_tag(int tag, char *value)
         rb->strlcpy(value, tag_choice(info.selection, &picker, NULL, 0), TAGCACHE_BUFSZ);
 }
 /* Shared picker: end */
+
+/* Shared year_editor: begin */
+static void edit_year_keyboard(int item)
+{
+    static unsigned short digits[] = {5, '0', '1', '2', '3', '4', 5, '5', '6', '7', '8', '9', 0xFEFF};
+    uint16_t *bound = item == FROM_YEAR ? &draft.from : &draft.to;
+    char text[5] = "";
+    if (*bound)
+        rb->snprintf(text, sizeof(text), "%u", (unsigned)*bound);
+    if (rb->kbd_input(text, sizeof(text), digits) != 0)
+        return;
+
+    unsigned value = 0;
+    for (const char *p = text; *p; ++p)
+    {
+        if (*p < '0' || *p > '9')
+        {
+            notice("Enter a four-digit year or leave it empty");
+            return;
+        }
+        value = value * 10 + (*p - '0');
+    }
+    *bound = value;
+}
+/* Shared year_editor: end */

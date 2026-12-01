@@ -19,7 +19,8 @@ Radio Lite can be installed alongside Rockbox Radio. Its stations, settings, and
 - Pick a **Genre** or **Composer** value from the Database, use **Type a tag…** to enter one, or choose **Any** to clear it. A song must match every filter you set. Composer looks for one complete label in a semicolon-separated value. [Composer tagging guide](../docs/composer-stations.md)
 - Save to use the suggested name or open **Name** to type one. Edit a saved station to change filters, rename it, set **Show in list** to **No**, or delete it. Presets can be restored.
 - **Save song to station** appears in the main menu when you have a station created with **My own playlist**. Use it while a radio track is playing to add that track. [Playlist Stations and Live Dial guide](../docs/station-playback.md)
-- **Settings** includes Surprise Start, station recall, full-cycle shuffle, artist separation, and **Live Dial** to advance visited stations while you listen elsewhere. Turn on **Open retro tuner** to open the retro view automatically after tuning.
+- **Settings** includes Surprise Start, station recall, full-cycle shuffle, artist separation, and **Live Dial** to advance visited stations while you listen elsewhere. Choose **Interface** to switch between the standard list and the retro tuner and remember which to open next time. Use Select or Menu in the tuner to return to the controls.
+- On color players, **Settings → Tuner theme** sets the optional retro tuner’s colors. Choose a preset or use **Custom colors…** to pick an accent and background tint with your player’s RGB controls. Select **Apply custom colors** to save. Standard menus use your Rockbox theme. Monochrome players keep their regular tuner display.
 
 Radio Lite plays files already on the player. Update the Rockbox Database after retagging files. Tuning replaces the current playback queue. The loaded batch can keep playing after exit, and future batches are queued while the plugin runs.
 
@@ -43,7 +44,7 @@ Replace `YOUR_ROCKBOX_TARGET` with your player’s Rockbox target. If its build 
 
 ## Verification
 
-The Lite and original source patches apply together in either order. See the [v1.4.0 verification notes](../docs/verification.md) for the Lite build and simulator checks. Physical-device testing is pending.
+The Lite and original source patches apply together in either order. See the [verification notes](../docs/verification.md) for the Lite build and simulator checks. Physical-device testing is pending.
 
 ## License
 

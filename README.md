@@ -30,4 +30,8 @@ To put a song in several custom stations, use one Composer text value such as `R
 
 Use **Save song to station** to add the track you are hearing to a station created with **My own playlist**. Turn on **Settings → Live Dial** to let stations you’ve already visited advance while you listen elsewhere. [Playlist Stations and Live Dial guide](docs/station-playback.md)
 
-See the [changelog](CHANGELOG.md) for what changed in v1.4.0.
+On color screens, open **Settings → Tuner theme**. Choose Classic Green, Amber Dash, Ice Blue, Neon Plum, or High Contrast. Open **Custom colors…** to pick an accent and background tint. Lite applies the theme in its optional retro tuner.
+
+Use **Settings → Interface** to switch between **Retro tuner** and **Standard list**. The iPod Video edition starts in the retro tuner. Lite starts in the standard list. Radio remembers your choice.
+
+See the [changelog](CHANGELOG.md) for what changed in v1.5.0.
